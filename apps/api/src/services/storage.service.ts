@@ -8,9 +8,19 @@ export interface UploadPdfObjectInput {
   contentType: "application/pdf";
 }
 
+export interface CreateSignedDownloadUrlInput {
+  storagePath: string;
+  expiresInSeconds: number;
+  downloadFileName?: string;
+}
+
 export interface StorageService {
   uploadPdf(input: UploadPdfObjectInput): Promise<void>;
   removeObject(storagePath: string): Promise<void>;
+  removeObjects(storagePaths: string[]): Promise<void>;
+  createSignedDownloadUrl(
+    input: CreateSignedDownloadUrlInput,
+  ): Promise<{ signedUrl: string }>;
 }
 
 export class SupabaseStorageService implements StorageService {
@@ -40,19 +50,54 @@ export class SupabaseStorageService implements StorageService {
   }
 
   async removeObject(storagePath: string): Promise<void> {
+    await this.removeObjects([storagePath]);
+  }
+
+  async removeObjects(storagePaths: string[]): Promise<void> {
+    const uniquePaths = Array.from(
+      new Set(storagePaths.map((p) => p.trim()).filter(Boolean)),
+    );
+    if (uniquePaths.length === 0) {
+      return;
+    }
+
     const supabase = getSupabaseAdminClient();
     const { error } = await supabase.storage
       .from(this.bucket)
-      .remove([storagePath]);
+      .remove(uniquePaths);
 
     if (error) {
       throw new AppError(
         502,
-        "STORAGE_CLEANUP_FAILED",
-        "Failed to remove storage object during cleanup",
+        "STORAGE_DELETE_FAILED",
+        "Failed to remove storage object(s)",
         error.message,
       );
     }
+  }
+
+  async createSignedDownloadUrl(
+    input: CreateSignedDownloadUrlInput,
+  ): Promise<{ signedUrl: string }> {
+    const supabase = getSupabaseAdminClient();
+    const { data, error } = await supabase.storage
+      .from(this.bucket)
+      .createSignedUrl(
+        input.storagePath,
+        input.expiresInSeconds,
+        input.downloadFileName ? { download: input.downloadFileName } : undefined,
+      );
+
+    if (error || !data?.signedUrl) {
+      throw new AppError(
+        502,
+        "STORAGE_SIGNED_URL_FAILED",
+        "Failed to generate signed download URL",
+        error?.message,
+      );
+    }
+
+    return { signedUrl: data.signedUrl };
   }
 }
 

@@ -1,9 +1,12 @@
 import { createSupabaseUserClient } from "../config/supabase.js";
 import type { AuthenticatedUser } from "../types/auth.js";
 import type {
+  DocumentListItem,
   DocumentRecord,
   DocumentStatus,
   DocumentVersionRecord,
+  DocumentVersionSummary,
+  DocumentWithVersions,
 } from "../types/documents.js";
 import { AppError } from "../utils/appError.js";
 
@@ -39,6 +42,15 @@ export interface DocumentsRepository {
     auth: AuthenticatedUser,
     input: { documentId: string; versionId: string },
   ): Promise<DocumentRecord>;
+  listDocuments(
+    auth: AuthenticatedUser,
+    input: { page: number; limit: number },
+  ): Promise<{ documents: DocumentListItem[]; total: number }>;
+  findDocumentWithVersions(
+    auth: AuthenticatedUser,
+    documentId: string,
+  ): Promise<DocumentWithVersions | null>;
+  markDocumentFailed(auth: AuthenticatedUser, documentId: string): Promise<void>;
   deleteDocument(auth: AuthenticatedUser, documentId: string): Promise<void>;
 }
 
@@ -50,6 +62,18 @@ interface DocumentRow {
   mime_type: string;
   file_size_bytes: number;
   storage_path: string;
+  status: DocumentStatus;
+  current_version_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface DocumentListRow {
+  id: string;
+  title: string;
+  file_name: string;
+  mime_type: string;
+  file_size_bytes: number;
   status: DocumentStatus;
   current_version_id: string | null;
   created_at: string;
@@ -69,6 +93,15 @@ interface DocumentVersionRow {
   error_message: string | null;
   created_at: string;
   updated_at: string;
+}
+
+interface DocumentVersionSummaryRow {
+  id: string;
+  version_number: number;
+  file_size_bytes: number;
+  page_count: number | null;
+  status: DocumentStatus;
+  created_at: string;
 }
 
 function mapDocumentRow(row: DocumentRow): DocumentRecord {
@@ -101,6 +134,19 @@ function mapDocumentVersionRow(row: DocumentVersionRow): DocumentVersionRecord {
     errorMessage: row.error_message,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function mapVersionSummary(
+  row: DocumentVersionSummaryRow,
+): DocumentVersionSummary {
+  return {
+    id: row.id,
+    versionNumber: row.version_number,
+    fileSizeBytes: Number(row.file_size_bytes),
+    pageCount: row.page_count,
+    status: row.status,
+    createdAt: row.created_at,
   };
 }
 
@@ -239,6 +285,171 @@ export class SupabaseDocumentsRepository implements DocumentsRepository {
     return mapDocumentRow(data);
   }
 
+  async listDocuments(
+    auth: AuthenticatedUser,
+    input: { page: number; limit: number },
+  ): Promise<{ documents: DocumentListItem[]; total: number }> {
+    const supabase = createSupabaseUserClient(auth.accessToken);
+    const from = (input.page - 1) * input.limit;
+    const to = from + input.limit - 1;
+
+    const { data, count, error } = await supabase
+      .from("documents")
+      .select(
+        "id, title, file_name, mime_type, file_size_bytes, status, current_version_id, created_at, updated_at",
+        { count: "exact" },
+      )
+      .eq("user_id", auth.userId)
+      .order("created_at", { ascending: false })
+      .range(from, to)
+      .returns<DocumentListRow[]>();
+
+    if (error) {
+      // PostgREST returns PGRST103 when requested range starts past total rows.
+      if (error.code === "PGRST103") {
+        const { count: exactCount, error: countError } = await supabase
+          .from("documents")
+          .select("id", { count: "exact", head: true })
+          .eq("user_id", auth.userId);
+
+        if (countError) {
+          throw new AppError(
+            500,
+            "DOCUMENTS_LIST_FAILED",
+            "Failed to list user documents",
+            countError.message,
+          );
+        }
+
+        return { documents: [], total: exactCount ?? 0 };
+      }
+
+      throw new AppError(
+        500,
+        "DOCUMENTS_LIST_FAILED",
+        "Failed to list user documents",
+        error.message,
+      );
+    }
+
+    const rows = data ?? [];
+    const versionIds = Array.from(
+      new Set(
+        rows
+          .map((row) => row.current_version_id)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    );
+
+    const versionMap = new Map<string, DocumentVersionSummary>();
+    if (versionIds.length > 0) {
+      const { data: versionRows, error: versionError } = await supabase
+        .from("document_versions")
+        .select(
+          "id, version_number, file_size_bytes, page_count, status, created_at",
+        )
+        .eq("user_id", auth.userId)
+        .in("id", versionIds)
+        .returns<DocumentVersionSummaryRow[]>();
+
+      if (versionError) {
+        throw new AppError(
+          500,
+          "DOCUMENTS_LIST_FAILED",
+          "Failed to load document version details",
+          versionError.message,
+        );
+      }
+
+      for (const versionRow of versionRows ?? []) {
+        versionMap.set(versionRow.id, mapVersionSummary(versionRow));
+      }
+    }
+
+    const documents: DocumentListItem[] = rows.map((row) => ({
+      id: row.id,
+      title: row.title,
+      fileName: row.file_name,
+      mimeType: row.mime_type,
+      fileSizeBytes: Number(row.file_size_bytes),
+      status: row.status,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      currentVersion: row.current_version_id
+        ? (versionMap.get(row.current_version_id) ?? null)
+        : null,
+    }));
+
+    return {
+      documents,
+      total: count ?? documents.length,
+    };
+  }
+
+  async findDocumentWithVersions(
+    auth: AuthenticatedUser,
+    documentId: string,
+  ): Promise<DocumentWithVersions | null> {
+    const supabase = createSupabaseUserClient(auth.accessToken);
+    const { data: docRow, error: docError } = await supabase
+      .from("documents")
+      .select(
+        "id, user_id, title, file_name, mime_type, file_size_bytes, storage_path, status, current_version_id, created_at, updated_at",
+      )
+      .eq("id", documentId)
+      .eq("user_id", auth.userId)
+      .maybeSingle<DocumentRow>();
+
+    if (docError) {
+      throw new AppError(
+        500,
+        "DOCUMENT_FETCH_FAILED",
+        "Failed to load document metadata",
+        docError.message,
+      );
+    }
+
+    if (!docRow) {
+      return null;
+    }
+
+    const { data: versionRows, error: versionsError } = await supabase
+      .from("document_versions")
+      .select(
+        "id, document_id, user_id, version_number, storage_path, file_hash, file_size_bytes, page_count, status, error_message, created_at, updated_at",
+      )
+      .eq("document_id", documentId)
+      .eq("user_id", auth.userId)
+      .order("version_number", { ascending: false })
+      .returns<DocumentVersionRow[]>();
+
+    if (versionsError) {
+      throw new AppError(
+        500,
+        "DOCUMENT_VERSIONS_FETCH_FAILED",
+        "Failed to load document versions",
+        versionsError.message,
+      );
+    }
+
+    return {
+      document: mapDocumentRow(docRow),
+      versions: (versionRows ?? []).map(mapDocumentVersionRow),
+    };
+  }
+
+  async markDocumentFailed(
+    auth: AuthenticatedUser,
+    documentId: string,
+  ): Promise<void> {
+    const supabase = createSupabaseUserClient(auth.accessToken);
+    await supabase
+      .from("documents")
+      .update({ status: "failed" })
+      .eq("id", documentId)
+      .eq("user_id", auth.userId);
+  }
+
   async deleteDocument(
     auth: AuthenticatedUser,
     documentId: string,
@@ -253,8 +464,8 @@ export class SupabaseDocumentsRepository implements DocumentsRepository {
     if (error) {
       throw new AppError(
         500,
-        "DOCUMENT_ROLLBACK_FAILED",
-        "Failed to rollback document record",
+        "DOCUMENT_DELETE_FAILED",
+        "Failed to delete document record",
         error.message,
       );
     }

@@ -18,13 +18,16 @@ export function createDocumentsRouter(
   const controller = createDocumentsController(options.documentsService);
   const uploadMiddleware = options.uploadMiddleware ?? uploadSinglePdf;
 
-  const middlewares: RequestHandler[] = [authMiddleware];
+  const uploadMiddlewares: RequestHandler[] = [authMiddleware];
   if (options.enableRateLimiting !== false) {
-    middlewares.push(createUploadRateLimiter());
+    uploadMiddlewares.push(createUploadRateLimiter());
   }
-  middlewares.push(uploadMiddleware);
+  uploadMiddlewares.push(uploadMiddleware);
 
-  router.post("/", ...middlewares, controller.uploadDocument);
+  router.get("/", authMiddleware, controller.listDocuments);
+  router.get("/:id/download", authMiddleware, controller.downloadDocument);
+  router.delete("/:id", authMiddleware, controller.deleteDocument);
+  router.post("/", ...uploadMiddlewares, controller.uploadDocument);
 
   return router;
 }

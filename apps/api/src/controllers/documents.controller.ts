@@ -23,6 +23,22 @@ const uploadBodySchema = z.object({
   title: optionalTitleSchema,
 });
 
+const listQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+});
+
+const documentIdParamsSchema = z.object({
+  id: z.string().uuid("Invalid document ID format"),
+});
+
+function formatZodIssues(issues: z.ZodIssue[]) {
+  return issues.map((issue) => ({
+    path: issue.path.join("."),
+    message: issue.message,
+  }));
+}
+
 export function createDocumentsController(
   documentsService: DocumentsService = defaultDocumentsService,
 ) {
@@ -46,10 +62,7 @@ export function createDocumentsController(
           400,
           "VALIDATION_ERROR",
           "Invalid upload metadata",
-          parsedBody.error.issues.map((issue) => ({
-            path: issue.path.join("."),
-            message: issue.message,
-          })),
+          formatZodIssues(parsedBody.error.issues),
         );
       }
 
@@ -65,6 +78,72 @@ export function createDocumentsController(
       });
 
       sendSuccess(res, result, 201);
+    },
+
+    async listDocuments(req: Request, res: Response): Promise<void> {
+      if (!req.auth) {
+        throw new AppError(401, "UNAUTHORIZED", "Authentication required");
+      }
+
+      const parsedQuery = listQuerySchema.safeParse(req.query);
+      if (!parsedQuery.success) {
+        throw new AppError(
+          400,
+          "VALIDATION_ERROR",
+          "Invalid pagination query parameters",
+          formatZodIssues(parsedQuery.error.issues),
+        );
+      }
+
+      const result = await documentsService.listDocuments(
+        req.auth,
+        parsedQuery.data,
+      );
+      sendSuccess(res, result, 200);
+    },
+
+    async downloadDocument(req: Request, res: Response): Promise<void> {
+      if (!req.auth) {
+        throw new AppError(401, "UNAUTHORIZED", "Authentication required");
+      }
+
+      const parsedParams = documentIdParamsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        throw new AppError(
+          400,
+          "VALIDATION_ERROR",
+          "Invalid document ID",
+          formatZodIssues(parsedParams.error.issues),
+        );
+      }
+
+      const result = await documentsService.getDownloadUrl(
+        req.auth,
+        parsedParams.data.id,
+      );
+      sendSuccess(res, result, 200);
+    },
+
+    async deleteDocument(req: Request, res: Response): Promise<void> {
+      if (!req.auth) {
+        throw new AppError(401, "UNAUTHORIZED", "Authentication required");
+      }
+
+      const parsedParams = documentIdParamsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        throw new AppError(
+          400,
+          "VALIDATION_ERROR",
+          "Invalid document ID",
+          formatZodIssues(parsedParams.error.issues),
+        );
+      }
+
+      const result = await documentsService.deleteDocument(
+        req.auth,
+        parsedParams.data.id,
+      );
+      sendSuccess(res, result, 200);
     },
   };
 }

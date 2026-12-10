@@ -51,6 +51,12 @@ const envSchema = z.object({
     .min(1)
     .max(10 * 1024 * 1024)
     .default(10 * 1024 * 1024),
+  SIGNED_URL_EXPIRES_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(10)
+    .max(300)
+    .default(60),
 });
 
 const parsed = envSchema.safeParse(process.env);

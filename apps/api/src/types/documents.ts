@@ -31,6 +31,62 @@ export interface DocumentVersionRecord {
   updatedAt: string;
 }
 
+export interface DocumentVersionSummary {
+  id: string;
+  versionNumber: number;
+  fileSizeBytes: number;
+  pageCount: number | null;
+  status: DocumentStatus;
+  createdAt: string;
+}
+
+export interface DocumentListItem {
+  id: string;
+  title: string;
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  status: DocumentStatus;
+  createdAt: string;
+  updatedAt: string;
+  currentVersion: DocumentVersionSummary | null;
+}
+
+export interface PaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPreviousPage: boolean;
+}
+
+export interface ListDocumentsResult {
+  documents: DocumentListItem[];
+  pagination: PaginationMeta;
+}
+
+export interface DocumentDownloadResult {
+  documentId: string;
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  signedUrl: string;
+  expiresInSeconds: number;
+  expiresAt: string;
+}
+
+export interface DeleteDocumentResult {
+  deletedDocumentId: string;
+  deletedVersionsCount: number;
+  deletedStorageObjectsCount: number;
+}
+
+export interface DocumentWithVersions {
+  document: DocumentRecord;
+  versions: DocumentVersionRecord[];
+}
+
 export interface UploadDocumentInput {
   auth: AuthenticatedUser;
   title?: string;
