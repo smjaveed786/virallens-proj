@@ -16,6 +16,7 @@ export interface CreateSignedDownloadUrlInput {
 
 export interface StorageService {
   uploadPdf(input: UploadPdfObjectInput): Promise<void>;
+  downloadObject(storagePath: string): Promise<Buffer>;
   removeObject(storagePath: string): Promise<void>;
   removeObjects(storagePaths: string[]): Promise<void>;
   createSignedDownloadUrl(
@@ -47,6 +48,46 @@ export class SupabaseStorageService implements StorageService {
         error.message,
       );
     }
+  }
+
+  async downloadObject(storagePath: string): Promise<Buffer> {
+    const supabase = getSupabaseAdminClient();
+    const { data, error } = await supabase.storage
+      .from(this.bucket)
+      .download(storagePath);
+
+    if (error || !data) {
+      const msg = error?.message ?? "Storage object could not be retrieved";
+      const isNotFound = /not\s*found|404/i.test(msg);
+      throw new AppError(
+        isNotFound ? 404 : 502,
+        isNotFound ? "STORAGE_OBJECT_NOT_FOUND" : "STORAGE_DOWNLOAD_FAILED",
+        isNotFound
+          ? "Stored PDF object was not found"
+          : "Failed to retrieve PDF from private storage",
+      );
+    }
+
+    if (data.size > env.MAX_PDF_UPLOAD_BYTES) {
+      throw new AppError(
+        413,
+        "FILE_TOO_LARGE",
+        `Stored PDF exceeds the ${Math.floor(env.MAX_PDF_UPLOAD_BYTES / (1024 * 1024))} MB limit`,
+      );
+    }
+
+    const arrayBuffer = await data.arrayBuffer();
+    const buffer = Buffer.from(arrayBuffer);
+
+    if (buffer.byteLength > env.MAX_PDF_UPLOAD_BYTES) {
+      throw new AppError(
+        413,
+        "FILE_TOO_LARGE",
+        `Stored PDF exceeds the ${Math.floor(env.MAX_PDF_UPLOAD_BYTES / (1024 * 1024))} MB limit`,
+      );
+    }
+
+    return buffer;
   }
 
   async removeObject(storagePath: string): Promise<void> {

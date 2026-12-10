@@ -50,6 +50,16 @@ export interface DocumentsRepository {
     auth: AuthenticatedUser,
     documentId: string,
   ): Promise<DocumentWithVersions | null>;
+  updateExtractionStatus(
+    auth: AuthenticatedUser,
+    input: {
+      documentId: string;
+      versionId: string;
+      status: DocumentStatus;
+      pageCount?: number | null;
+      errorMessage?: string | null;
+    },
+  ): Promise<void>;
   markDocumentFailed(auth: AuthenticatedUser, documentId: string): Promise<void>;
   deleteDocument(auth: AuthenticatedUser, documentId: string): Promise<void>;
 }
@@ -436,6 +446,62 @@ export class SupabaseDocumentsRepository implements DocumentsRepository {
       document: mapDocumentRow(docRow),
       versions: (versionRows ?? []).map(mapDocumentVersionRow),
     };
+  }
+
+  async updateExtractionStatus(
+    auth: AuthenticatedUser,
+    input: {
+      documentId: string;
+      versionId: string;
+      status: DocumentStatus;
+      pageCount?: number | null;
+      errorMessage?: string | null;
+    },
+  ): Promise<void> {
+    const supabase = createSupabaseUserClient(auth.accessToken);
+
+    const versionUpdate: {
+      status: DocumentStatus;
+      page_count?: number | null;
+      error_message?: string | null;
+    } = {
+      status: input.status,
+      ...(input.pageCount !== undefined ? { page_count: input.pageCount } : {}),
+      ...(input.errorMessage !== undefined
+        ? { error_message: input.errorMessage }
+        : {}),
+    };
+
+    const { error: versionError } = await supabase
+      .from("document_versions")
+      .update(versionUpdate)
+      .eq("id", input.versionId)
+      .eq("document_id", input.documentId)
+      .eq("user_id", auth.userId);
+
+    if (versionError) {
+      throw new AppError(
+        500,
+        "DOCUMENT_STATUS_UPDATE_FAILED",
+        "Failed to update document version extraction status",
+        versionError.message,
+      );
+    }
+
+    const { error: docError } = await supabase
+      .from("documents")
+      .update({ status: input.status })
+      .eq("id", input.documentId)
+      .eq("user_id", auth.userId);
+
+    if (docError) {
+      throw new AppError(
+        500,
+        "DOCUMENT_STATUS_UPDATE_FAILED",
+        "Failed to update document extraction status",
+        docError.message,
+      );
+    }
   }
 
   async markDocumentFailed(

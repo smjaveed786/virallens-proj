@@ -82,6 +82,25 @@ export interface DeleteDocumentResult {
   deletedStorageObjectsCount: number;
 }
 
+export interface ExtractedPdfPage {
+  pageNumber: number;
+  text: string;
+  characterCount: number;
+}
+
+export interface PdfExtractionResult {
+  totalPages: number;
+  totalCharacters: number;
+  pages: ExtractedPdfPage[];
+}
+
+export interface DocumentExtractionResult {
+  documentId: string;
+  versionId: string;
+  status: DocumentStatus;
+  extraction: PdfExtractionResult;
+}
+
 export interface DocumentWithVersions {
   document: DocumentRecord;
   versions: DocumentVersionRecord[];

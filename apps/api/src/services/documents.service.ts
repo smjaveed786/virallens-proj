@@ -9,12 +9,17 @@ import type { AuthenticatedUser } from "../types/auth.js";
 import type {
   DeleteDocumentResult,
   DocumentDownloadResult,
+  DocumentExtractionResult,
   ListDocumentsResult,
   UploadDocumentInput,
   UploadDocumentResult,
 } from "../types/documents.js";
 import { AppError } from "../utils/appError.js";
 import { validatePdfUpload } from "../utils/pdfValidation.js";
+import {
+  defaultPdfExtractionService,
+  type PdfExtractionService,
+} from "./pdfExtraction.service.js";
 import {
   defaultStorageService,
   type StorageService,
@@ -34,6 +39,11 @@ export interface DocumentsService {
     auth: AuthenticatedUser,
     documentId: string,
   ): Promise<DeleteDocumentResult>;
+  extractDocumentText(
+    auth: AuthenticatedUser,
+    documentId: string,
+    versionId?: string,
+  ): Promise<DocumentExtractionResult>;
 }
 
 function assertUserOwnedStoragePath(
@@ -52,10 +62,13 @@ function assertUserOwnedStoragePath(
 export function createDocumentsService(deps: {
   storageService?: StorageService;
   repository?: DocumentsRepository;
+  pdfExtractionService?: PdfExtractionService;
   signedUrlExpiresSeconds?: number;
 } = {}): DocumentsService {
   const storageService = deps.storageService ?? defaultStorageService;
   const repository = deps.repository ?? defaultDocumentsRepository;
+  const pdfExtractionService =
+    deps.pdfExtractionService ?? defaultPdfExtractionService;
   const expiresInSeconds =
     deps.signedUrlExpiresSeconds ?? env.SIGNED_URL_EXPIRES_SECONDS;
 
@@ -240,6 +253,109 @@ export function createDocumentsService(deps: {
         deletedVersionsCount: found.versions.length,
         deletedStorageObjectsCount: uniquePaths.length,
       };
+    },
+
+    async extractDocumentText(
+      auth: AuthenticatedUser,
+      documentId: string,
+      versionId?: string,
+    ): Promise<DocumentExtractionResult> {
+      const found = await repository.findDocumentWithVersions(auth, documentId);
+      if (!found || found.document.userId !== auth.userId) {
+        throw new AppError(404, "DOCUMENT_NOT_FOUND", "Document not found");
+      }
+
+      const targetVersion = versionId
+        ? found.versions.find((v) => v.id === versionId)
+        : found.document.currentVersionId
+          ? found.versions.find((v) => v.id === found.document.currentVersionId)
+          : found.versions[0];
+
+      if (!targetVersion || targetVersion.userId !== auth.userId) {
+        throw new AppError(
+          404,
+          "DOCUMENT_VERSION_NOT_FOUND",
+          "Document version not found",
+        );
+      }
+
+      assertUserOwnedStoragePath(auth.userId, targetVersion.storagePath);
+
+      await repository.updateExtractionStatus(auth, {
+        documentId: found.document.id,
+        versionId: targetVersion.id,
+        status: "processing",
+        errorMessage: null,
+      });
+
+      try {
+        const pdfBuffer = await storageService.downloadObject(
+          targetVersion.storagePath,
+        );
+        const extraction = await pdfExtractionService.extractPages(pdfBuffer);
+
+        await repository.updateExtractionStatus(auth, {
+          documentId: found.document.id,
+          versionId: targetVersion.id,
+          status: "ready",
+          pageCount: extraction.totalPages,
+          errorMessage: null,
+        });
+
+        logger.info(
+          {
+            documentId: found.document.id,
+            versionId: targetVersion.id,
+            userId: auth.userId,
+            totalPages: extraction.totalPages,
+            totalCharacters: extraction.totalCharacters,
+          },
+          "PDF text extraction completed",
+        );
+
+        return {
+          documentId: found.document.id,
+          versionId: targetVersion.id,
+          status: "ready",
+          extraction,
+        };
+      } catch (error) {
+        const safeErrorMessage =
+          error instanceof Error
+            ? error.message.slice(0, 500)
+            : "PDF text extraction failed";
+
+        try {
+          await repository.updateExtractionStatus(auth, {
+            documentId: found.document.id,
+            versionId: targetVersion.id,
+            status: "failed",
+            errorMessage: safeErrorMessage,
+          });
+        } catch (statusError) {
+          logger.error(
+            {
+              err: statusError,
+              documentId: found.document.id,
+              versionId: targetVersion.id,
+              userId: auth.userId,
+            },
+            "Failed to revert processing status to failed after extraction error",
+          );
+        }
+
+        logger.warn(
+          {
+            documentId: found.document.id,
+            versionId: targetVersion.id,
+            userId: auth.userId,
+            errorCode: error instanceof AppError ? error.code : "UNKNOWN",
+          },
+          "PDF text extraction failed",
+        );
+
+        throw error;
+      }
     },
   };
 }

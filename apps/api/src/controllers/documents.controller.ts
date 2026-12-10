@@ -32,6 +32,10 @@ const documentIdParamsSchema = z.object({
   id: z.string().uuid("Invalid document ID format"),
 });
 
+const extractBodySchema = z.object({
+  versionId: z.string().uuid("Invalid version ID format").optional(),
+});
+
 function formatZodIssues(issues: z.ZodIssue[]) {
   return issues.map((issue) => ({
     path: issue.path.join("."),
@@ -142,6 +146,39 @@ export function createDocumentsController(
       const result = await documentsService.deleteDocument(
         req.auth,
         parsedParams.data.id,
+      );
+      sendSuccess(res, result, 200);
+    },
+
+    async extractDocumentText(req: Request, res: Response): Promise<void> {
+      if (!req.auth) {
+        throw new AppError(401, "UNAUTHORIZED", "Authentication required");
+      }
+
+      const parsedParams = documentIdParamsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        throw new AppError(
+          400,
+          "VALIDATION_ERROR",
+          "Invalid document ID",
+          formatZodIssues(parsedParams.error.issues),
+        );
+      }
+
+      const parsedBody = extractBodySchema.safeParse(req.body ?? {});
+      if (!parsedBody.success) {
+        throw new AppError(
+          400,
+          "VALIDATION_ERROR",
+          "Invalid extraction request body",
+          formatZodIssues(parsedBody.error.issues),
+        );
+      }
+
+      const result = await documentsService.extractDocumentText(
+        req.auth,
+        parsedParams.data.id,
+        parsedBody.data.versionId,
       );
       sendSuccess(res, result, 200);
     },

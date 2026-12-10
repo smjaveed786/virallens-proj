@@ -74,6 +74,17 @@ function createInMemoryStorage(): {
         }
         objects.set(input.storagePath, input);
       },
+      async downloadObject(storagePath) {
+        const obj = objects.get(storagePath);
+        if (!obj) {
+          throw new AppError(
+            404,
+            "STORAGE_OBJECT_NOT_FOUND",
+            "Stored PDF object was not found",
+          );
+        }
+        return obj.buffer;
+      },
       async removeObject(storagePath) {
         removedPaths.push(storagePath);
         objects.delete(storagePath);
@@ -226,6 +237,28 @@ function createInMemoryDocumentsRepository(): {
         const existing = documents.get(documentId);
         if (existing && existing.userId === auth.userId) {
           documents.set(documentId, { ...existing, status: "failed" });
+        }
+      },
+      async updateExtractionStatus(auth, input) {
+        const existingDoc = documents.get(input.documentId);
+        if (existingDoc && existingDoc.userId === auth.userId) {
+          documents.set(input.documentId, {
+            ...existingDoc,
+            status: input.status,
+          });
+        }
+        const existingVer = versions.get(input.versionId);
+        if (existingVer && existingVer.userId === auth.userId) {
+          versions.set(input.versionId, {
+            ...existingVer,
+            status: input.status,
+            ...(input.pageCount !== undefined
+              ? { pageCount: input.pageCount }
+              : {}),
+            ...(input.errorMessage !== undefined
+              ? { errorMessage: input.errorMessage }
+              : {}),
+          });
         }
       },
       async deleteDocument(auth: AuthenticatedUser, documentId: string) {

@@ -57,6 +57,19 @@ const envSchema = z.object({
     .min(10)
     .max(300)
     .default(60),
+  MAX_PDF_PAGES: z.coerce.number().int().min(1).max(1000).default(200),
+  PDF_EXTRACTION_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(1000)
+    .max(120000)
+    .default(30000),
+  MAX_EXTRACTED_TEXT_CHARS: z.coerce
+    .number()
+    .int()
+    .min(1000)
+    .max(10_000_000)
+    .default(2_000_000),
 });
 
 const parsed = envSchema.safeParse(process.env);
