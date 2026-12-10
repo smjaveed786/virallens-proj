@@ -44,6 +44,13 @@ const envSchema = z.object({
   SUPABASE_ANON_KEY: optionalNonEmptyString,
   SUPABASE_SECRET_KEY: optionalNonEmptyString,
   SUPABASE_SERVICE_ROLE_KEY: optionalNonEmptyString,
+  SUPABASE_STORAGE_BUCKET: z.string().trim().min(1).default("virallens-documents"),
+  MAX_PDF_UPLOAD_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(10 * 1024 * 1024)
+    .default(10 * 1024 * 1024),
 });
 
 const parsed = envSchema.safeParse(process.env);

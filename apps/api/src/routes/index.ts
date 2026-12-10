@@ -1,17 +1,22 @@
-import { Router } from "express";
+import { Router, type RequestHandler } from "express";
 import {
   createAuthMiddleware,
   verifySupabaseToken,
 } from "../middleware/authenticate.js";
+import type { DocumentsService } from "../services/documents.service.js";
 import type { ProfileService } from "../services/profile.service.js";
 import type { TokenVerifier } from "../types/auth.js";
 import { createAuthRouter } from "./auth.routes.js";
+import { createDocumentsRouter } from "./documents.routes.js";
 import healthRouter from "./health.routes.js";
 import { createProfileRouter } from "./profile.routes.js";
 
 export interface ApiRouterOptions {
   tokenVerifier?: TokenVerifier;
   profileService?: ProfileService;
+  documentsService?: DocumentsService;
+  uploadMiddleware?: RequestHandler;
+  enableRateLimiting?: boolean;
 }
 
 export function createApiRouter(options: ApiRouterOptions = {}): Router {
@@ -25,6 +30,20 @@ export function createApiRouter(options: ApiRouterOptions = {}): Router {
   apiRouter.use(
     "/profile",
     createProfileRouter(authMiddleware, options.profileService),
+  );
+  apiRouter.use(
+    "/documents",
+    createDocumentsRouter(authMiddleware, {
+      ...(options.documentsService
+        ? { documentsService: options.documentsService }
+        : {}),
+      ...(options.uploadMiddleware
+        ? { uploadMiddleware: options.uploadMiddleware }
+        : {}),
+      ...(options.enableRateLimiting !== undefined
+        ? { enableRateLimiting: options.enableRateLimiting }
+        : {}),
+    }),
   );
 
   return apiRouter;

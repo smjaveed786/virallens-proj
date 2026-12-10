@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
+import multer from "multer";
 import { env } from "../config/env.js";
 import { logger } from "../config/logger.js";
 import type { ApiErrorResponse } from "../types/api.js";
@@ -17,6 +18,27 @@ function isMalformedJsonError(err: unknown): err is HttpSyntaxError {
   );
 }
 
+function mapMulterError(err: multer.MulterError): AppError {
+  if (err.code === "LIMIT_FILE_SIZE") {
+    const maxMb = Math.floor(env.MAX_PDF_UPLOAD_BYTES / (1024 * 1024));
+    return new AppError(
+      413,
+      "FILE_TOO_LARGE",
+      `File size exceeds the ${maxMb} MB maximum limit`,
+    );
+  }
+
+  if (err.code === "LIMIT_FILE_COUNT" || err.code === "LIMIT_UNEXPECTED_FILE") {
+    return new AppError(
+      400,
+      "INVALID_UPLOAD_FIELD",
+      "Upload exactly one PDF file using the 'file' form field",
+    );
+  }
+
+  return new AppError(400, "UPLOAD_ERROR", err.message);
+}
+
 export function errorHandler(
   err: unknown,
   req: Request,
@@ -30,6 +52,18 @@ export function errorHandler(
         code: err.code,
         message: err.message,
         ...(err.details !== undefined ? { details: err.details } : {}),
+      },
+    });
+    return;
+  }
+
+  if (err instanceof multer.MulterError) {
+    const mapped = mapMulterError(err);
+    res.status(mapped.statusCode).json({
+      success: false,
+      error: {
+        code: mapped.code,
+        message: mapped.message,
       },
     });
     return;

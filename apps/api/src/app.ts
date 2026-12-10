@@ -44,6 +44,15 @@ export function createApp(options: CreateAppOptions = {}): Express {
       ...(options.profileService
         ? { profileService: options.profileService }
         : {}),
+      ...(options.documentsService
+        ? { documentsService: options.documentsService }
+        : {}),
+      ...(options.uploadMiddleware
+        ? { uploadMiddleware: options.uploadMiddleware }
+        : {}),
+      ...(options.enableRateLimiting !== undefined
+        ? { enableRateLimiting: options.enableRateLimiting }
+        : {}),
     }),
   );
 
