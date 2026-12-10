@@ -26,6 +26,7 @@ export function createDocumentsRouter(
 
   router.get("/", authMiddleware, controller.listDocuments);
   router.get("/:id/download", authMiddleware, controller.downloadDocument);
+  router.get("/:id/chunks", authMiddleware, controller.listDocumentChunks);
   router.post("/:id/extract", authMiddleware, controller.extractDocumentText);
   router.delete("/:id", authMiddleware, controller.deleteDocument);
   router.post("/", ...uploadMiddlewares, controller.uploadDocument);

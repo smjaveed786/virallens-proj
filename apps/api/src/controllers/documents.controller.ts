@@ -32,7 +32,26 @@ const documentIdParamsSchema = z.object({
   id: z.string().uuid("Invalid document ID format"),
 });
 
-const extractBodySchema = z.object({
+const extractBodySchema = z
+  .object({
+    versionId: z.string().uuid("Invalid version ID format").optional(),
+    chunkSize: z.coerce.number().int().min(100).max(8000).optional(),
+    chunkOverlap: z.coerce.number().int().min(0).max(4000).optional(),
+  })
+  .refine(
+    (data) =>
+      data.chunkSize === undefined ||
+      data.chunkOverlap === undefined ||
+      data.chunkOverlap < data.chunkSize,
+    {
+      message: "chunkOverlap must be smaller than chunkSize",
+      path: ["chunkOverlap"],
+    },
+  );
+
+const listChunksQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
   versionId: z.string().uuid("Invalid version ID format").optional(),
 });
 
@@ -178,7 +197,56 @@ export function createDocumentsController(
       const result = await documentsService.extractDocumentText(
         req.auth,
         parsedParams.data.id,
-        parsedBody.data.versionId,
+        {
+          ...(parsedBody.data.versionId !== undefined
+            ? { versionId: parsedBody.data.versionId }
+            : {}),
+          ...(parsedBody.data.chunkSize !== undefined
+            ? { chunkSize: parsedBody.data.chunkSize }
+            : {}),
+          ...(parsedBody.data.chunkOverlap !== undefined
+            ? { chunkOverlap: parsedBody.data.chunkOverlap }
+            : {}),
+        },
+      );
+      sendSuccess(res, result, 200);
+    },
+
+    async listDocumentChunks(req: Request, res: Response): Promise<void> {
+      if (!req.auth) {
+        throw new AppError(401, "UNAUTHORIZED", "Authentication required");
+      }
+
+      const parsedParams = documentIdParamsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        throw new AppError(
+          400,
+          "VALIDATION_ERROR",
+          "Invalid document ID",
+          formatZodIssues(parsedParams.error.issues),
+        );
+      }
+
+      const parsedQuery = listChunksQuerySchema.safeParse(req.query);
+      if (!parsedQuery.success) {
+        throw new AppError(
+          400,
+          "VALIDATION_ERROR",
+          "Invalid chunk query parameters",
+          formatZodIssues(parsedQuery.error.issues),
+        );
+      }
+
+      const result = await documentsService.listDocumentChunks(
+        req.auth,
+        parsedParams.data.id,
+        {
+          page: parsedQuery.data.page,
+          limit: parsedQuery.data.limit,
+          ...(parsedQuery.data.versionId !== undefined
+            ? { versionId: parsedQuery.data.versionId }
+            : {}),
+        },
       );
       sendSuccess(res, result, 200);
     },

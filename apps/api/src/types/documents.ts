@@ -94,11 +94,51 @@ export interface PdfExtractionResult {
   pages: ExtractedPdfPage[];
 }
 
+export interface TextChunkDraft {
+  chunkIndex: number;
+  pageNumber: number;
+  content: string;
+  characterCount: number;
+  tokenCount: number;
+  metadata: {
+    charStart: number;
+    charEnd: number;
+    chunkSize: number;
+    chunkOverlap: number;
+  };
+}
+
+export interface DocumentChunkRecord {
+  id: string;
+  documentId: string;
+  documentVersionId: string;
+  chunkIndex: number;
+  pageNumber: number | null;
+  content: string;
+  tokenCount: number | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface DocumentChunkingSummary {
+  chunkCount: number;
+  chunkSize: number;
+  chunkOverlap: number;
+}
+
 export interface DocumentExtractionResult {
   documentId: string;
   versionId: string;
   status: DocumentStatus;
   extraction: PdfExtractionResult;
+  chunking: DocumentChunkingSummary;
+}
+
+export interface ListDocumentChunksResult {
+  documentId: string;
+  versionId: string | null;
+  chunks: DocumentChunkRecord[];
+  pagination: PaginationMeta;
 }
 
 export interface DocumentWithVersions {

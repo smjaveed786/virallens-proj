@@ -16,6 +16,7 @@ import type {
 } from "../src/services/storage.service.js";
 import type { AuthenticatedUser, TokenVerifier } from "../src/types/auth.js";
 import type {
+  DocumentChunkRecord,
   DocumentDownloadResult,
   DocumentListItem,
   DocumentRecord,
@@ -272,6 +273,15 @@ function createInMemoryDocumentsRepository(): {
             }
           }
         }
+      },
+      async replaceVersionChunks() {
+        return 0;
+      },
+      async listVersionChunks(): Promise<{
+        chunks: DocumentChunkRecord[];
+        total: number;
+      }> {
+        return { chunks: [], total: 0 };
       },
     },
   };

@@ -18,6 +18,7 @@ import type {
 } from "../src/services/storage.service.js";
 import type { AuthenticatedUser, TokenVerifier } from "../src/types/auth.js";
 import type {
+  DocumentChunkRecord,
   DocumentExtractionResult,
   DocumentRecord,
   DocumentVersionRecord,
@@ -274,6 +275,15 @@ function createInMemoryHarness() {
       if (existing && existing.userId === auth.userId) {
         documents.delete(documentId);
       }
+    },
+    async replaceVersionChunks(_auth, input) {
+      return input.chunks.length;
+    },
+    async listVersionChunks(): Promise<{
+      chunks: DocumentChunkRecord[];
+      total: number;
+    }> {
+      return { chunks: [], total: 0 };
     },
   };
 

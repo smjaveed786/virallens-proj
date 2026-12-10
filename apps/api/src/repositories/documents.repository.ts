@@ -1,12 +1,18 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { logger } from "../config/logger.js";
 import { createSupabaseUserClient } from "../config/supabase.js";
+
+export type UserScopedDbClient = Pick<SupabaseClient, "from">;
 import type { AuthenticatedUser } from "../types/auth.js";
 import type {
+  DocumentChunkRecord,
   DocumentListItem,
   DocumentRecord,
   DocumentStatus,
   DocumentVersionRecord,
   DocumentVersionSummary,
   DocumentWithVersions,
+  TextChunkDraft,
 } from "../types/documents.js";
 import { AppError } from "../utils/appError.js";
 
@@ -62,6 +68,23 @@ export interface DocumentsRepository {
   ): Promise<void>;
   markDocumentFailed(auth: AuthenticatedUser, documentId: string): Promise<void>;
   deleteDocument(auth: AuthenticatedUser, documentId: string): Promise<void>;
+  replaceVersionChunks(
+    auth: AuthenticatedUser,
+    input: {
+      documentId: string;
+      versionId: string;
+      chunks: TextChunkDraft[];
+    },
+  ): Promise<number>;
+  listVersionChunks(
+    auth: AuthenticatedUser,
+    input: {
+      documentId: string;
+      versionId: string;
+      page: number;
+      limit: number;
+    },
+  ): Promise<{ chunks: DocumentChunkRecord[]; total: number }>;
 }
 
 interface DocumentRow {
@@ -114,6 +137,33 @@ interface DocumentVersionSummaryRow {
   created_at: string;
 }
 
+interface DocumentChunkRow {
+  id: string;
+  document_id: string;
+  document_version_id: string;
+  user_id?: string;
+  chunk_index: number;
+  page_number: number | null;
+  content: string;
+  token_count: number | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+}
+
+function mapChunkRow(row: DocumentChunkRow): DocumentChunkRecord {
+  return {
+    id: row.id,
+    documentId: row.document_id,
+    documentVersionId: row.document_version_id,
+    chunkIndex: row.chunk_index,
+    pageNumber: row.page_number,
+    content: row.content,
+    tokenCount: row.token_count,
+    metadata: row.metadata ?? {},
+    createdAt: row.created_at,
+  };
+}
+
 function mapDocumentRow(row: DocumentRow): DocumentRecord {
   return {
     id: row.id,
@@ -161,8 +211,16 @@ function mapVersionSummary(
 }
 
 export class SupabaseDocumentsRepository implements DocumentsRepository {
+  private readonly getUserClient: (accessToken: string) => UserScopedDbClient;
+
+  constructor(
+    getUserClient: (accessToken: string) => UserScopedDbClient = createSupabaseUserClient,
+  ) {
+    this.getUserClient = getUserClient;
+  }
+
   async ensureProfileExists(auth: AuthenticatedUser): Promise<void> {
-    const supabase = createSupabaseUserClient(auth.accessToken);
+    const supabase = this.getUserClient(auth.accessToken);
     const { data, error } = await supabase
       .from("profiles")
       .select("id")
@@ -203,7 +261,7 @@ export class SupabaseDocumentsRepository implements DocumentsRepository {
     auth: AuthenticatedUser,
     input: CreateDocumentRecordInput,
   ): Promise<DocumentRecord> {
-    const supabase = createSupabaseUserClient(auth.accessToken);
+    const supabase = this.getUserClient(auth.accessToken);
     const { data, error } = await supabase
       .from("documents")
       .insert({
@@ -238,7 +296,7 @@ export class SupabaseDocumentsRepository implements DocumentsRepository {
     auth: AuthenticatedUser,
     input: CreateDocumentVersionRecordInput,
   ): Promise<DocumentVersionRecord> {
-    const supabase = createSupabaseUserClient(auth.accessToken);
+    const supabase = this.getUserClient(auth.accessToken);
     const { data, error } = await supabase
       .from("document_versions")
       .insert({
@@ -272,7 +330,7 @@ export class SupabaseDocumentsRepository implements DocumentsRepository {
     auth: AuthenticatedUser,
     input: { documentId: string; versionId: string },
   ): Promise<DocumentRecord> {
-    const supabase = createSupabaseUserClient(auth.accessToken);
+    const supabase = this.getUserClient(auth.accessToken);
     const { data, error } = await supabase
       .from("documents")
       .update({ current_version_id: input.versionId })
@@ -299,7 +357,7 @@ export class SupabaseDocumentsRepository implements DocumentsRepository {
     auth: AuthenticatedUser,
     input: { page: number; limit: number },
   ): Promise<{ documents: DocumentListItem[]; total: number }> {
-    const supabase = createSupabaseUserClient(auth.accessToken);
+    const supabase = this.getUserClient(auth.accessToken);
     const from = (input.page - 1) * input.limit;
     const to = from + input.limit - 1;
 
@@ -400,7 +458,7 @@ export class SupabaseDocumentsRepository implements DocumentsRepository {
     auth: AuthenticatedUser,
     documentId: string,
   ): Promise<DocumentWithVersions | null> {
-    const supabase = createSupabaseUserClient(auth.accessToken);
+    const supabase = this.getUserClient(auth.accessToken);
     const { data: docRow, error: docError } = await supabase
       .from("documents")
       .select(
@@ -458,7 +516,7 @@ export class SupabaseDocumentsRepository implements DocumentsRepository {
       errorMessage?: string | null;
     },
   ): Promise<void> {
-    const supabase = createSupabaseUserClient(auth.accessToken);
+    const supabase = this.getUserClient(auth.accessToken);
 
     const versionUpdate: {
       status: DocumentStatus;
@@ -508,7 +566,7 @@ export class SupabaseDocumentsRepository implements DocumentsRepository {
     auth: AuthenticatedUser,
     documentId: string,
   ): Promise<void> {
-    const supabase = createSupabaseUserClient(auth.accessToken);
+    const supabase = this.getUserClient(auth.accessToken);
     await supabase
       .from("documents")
       .update({ status: "failed" })
@@ -520,7 +578,7 @@ export class SupabaseDocumentsRepository implements DocumentsRepository {
     auth: AuthenticatedUser,
     documentId: string,
   ): Promise<void> {
-    const supabase = createSupabaseUserClient(auth.accessToken);
+    const supabase = this.getUserClient(auth.accessToken);
     const { error } = await supabase
       .from("documents")
       .delete()
@@ -535,6 +593,256 @@ export class SupabaseDocumentsRepository implements DocumentsRepository {
         error.message,
       );
     }
+  }
+
+  async replaceVersionChunks(
+    auth: AuthenticatedUser,
+    input: {
+      documentId: string;
+      versionId: string;
+      chunks: TextChunkDraft[];
+    },
+  ): Promise<number> {
+    const supabase = this.getUserClient(auth.accessToken);
+    const BATCH_SIZE = 100;
+
+    // Snapshot existing chunks for this version so a failed re-chunk can roll back
+    // at the application level (PostgREST calls are separate HTTP statements, not a SQL transaction).
+    const { data: existingRows, error: snapshotError } = await supabase
+      .from("document_chunks")
+      .select(
+        "id, document_id, document_version_id, user_id, chunk_index, page_number, content, token_count, metadata, created_at",
+      )
+      .eq("document_id", input.documentId)
+      .eq("document_version_id", input.versionId)
+      .eq("user_id", auth.userId)
+      .order("chunk_index", { ascending: true })
+      .returns<DocumentChunkRow[]>();
+
+    if (snapshotError) {
+      logger.error(
+        {
+          documentId: input.documentId,
+          versionId: input.versionId,
+          userId: auth.userId,
+          dbError: snapshotError.message,
+        },
+        "Failed to snapshot existing document chunks",
+      );
+      throw new AppError(
+        500,
+        "DOCUMENT_CHUNKS_SAVE_FAILED",
+        "Failed to inspect existing document chunks",
+      );
+    }
+
+    const { error: deleteError } = await supabase
+      .from("document_chunks")
+      .delete()
+      .eq("document_id", input.documentId)
+      .eq("document_version_id", input.versionId)
+      .eq("user_id", auth.userId);
+
+    if (deleteError) {
+      logger.error(
+        {
+          documentId: input.documentId,
+          versionId: input.versionId,
+          userId: auth.userId,
+          dbError: deleteError.message,
+        },
+        "Failed to clear previous document chunks",
+      );
+      throw new AppError(
+        500,
+        "DOCUMENT_CHUNKS_SAVE_FAILED",
+        "Failed to clear previous document chunks",
+      );
+    }
+
+    if (input.chunks.length === 0) {
+      return 0;
+    }
+
+    const rowsToInsert = input.chunks.map((chunk) => ({
+      document_id: input.documentId,
+      document_version_id: input.versionId,
+      user_id: auth.userId,
+      chunk_index: chunk.chunkIndex,
+      page_number: chunk.pageNumber,
+      content: chunk.content,
+      token_count: chunk.tokenCount,
+      metadata: chunk.metadata,
+    }));
+
+    try {
+      for (let i = 0; i < rowsToInsert.length; i += BATCH_SIZE) {
+        const batch = rowsToInsert.slice(i, i + BATCH_SIZE);
+        const { error: insertError } = await supabase
+          .from("document_chunks")
+          .insert(batch);
+
+        if (insertError) {
+          logger.error(
+            {
+              documentId: input.documentId,
+              versionId: input.versionId,
+              userId: auth.userId,
+              batchStart: i,
+              dbError: insertError.message,
+            },
+            "Failed to persist document chunks batch",
+          );
+          throw new AppError(
+            500,
+            "DOCUMENT_CHUNKS_SAVE_FAILED",
+            "Failed to persist document chunks",
+          );
+        }
+      }
+      return rowsToInsert.length;
+    } catch (insertFailure) {
+      const { error: rollbackDeleteError } = await supabase
+        .from("document_chunks")
+        .delete()
+        .eq("document_id", input.documentId)
+        .eq("document_version_id", input.versionId)
+        .eq("user_id", auth.userId);
+
+      if (rollbackDeleteError) {
+        logger.error(
+          {
+            documentId: input.documentId,
+            versionId: input.versionId,
+            userId: auth.userId,
+            dbError: rollbackDeleteError.message,
+          },
+          "Failed to clear partial chunks during rollback",
+        );
+        throw new AppError(
+          500,
+          "DOCUMENT_CHUNKS_ROLLBACK_FAILED",
+          "Failed to save document chunks and failed to roll back partial inserts",
+        );
+      }
+
+      const prior = existingRows ?? [];
+      for (let i = 0; i < prior.length; i += BATCH_SIZE) {
+        const restoreBatch = prior.slice(i, i + BATCH_SIZE).map((row) => ({
+          id: row.id,
+          document_id: row.document_id,
+          document_version_id: row.document_version_id,
+          user_id: auth.userId,
+          chunk_index: row.chunk_index,
+          page_number: row.page_number,
+          content: row.content,
+          token_count: row.token_count,
+          metadata: row.metadata,
+          created_at: row.created_at,
+        }));
+        const { error: restoreError } = await supabase
+          .from("document_chunks")
+          .insert(restoreBatch);
+
+        if (restoreError) {
+          logger.error(
+            {
+              documentId: input.documentId,
+              versionId: input.versionId,
+              userId: auth.userId,
+              batchStart: i,
+              dbError: restoreError.message,
+            },
+            "Failed to restore previous document chunks during rollback",
+          );
+          throw new AppError(
+            500,
+            "DOCUMENT_CHUNKS_ROLLBACK_FAILED",
+            "Failed to save document chunks and failed to restore previous chunks",
+          );
+        }
+      }
+
+      throw insertFailure;
+    }
+  }
+
+  async listVersionChunks(
+    auth: AuthenticatedUser,
+    input: {
+      documentId: string;
+      versionId: string;
+      page: number;
+      limit: number;
+    },
+  ): Promise<{ chunks: DocumentChunkRecord[]; total: number }> {
+    const supabase = this.getUserClient(auth.accessToken);
+    const from = (input.page - 1) * input.limit;
+    const to = from + input.limit - 1;
+
+    const { data, count, error } = await supabase
+      .from("document_chunks")
+      .select(
+        "id, document_id, document_version_id, chunk_index, page_number, content, token_count, metadata, created_at",
+        { count: "exact" },
+      )
+      .eq("document_id", input.documentId)
+      .eq("document_version_id", input.versionId)
+      .eq("user_id", auth.userId)
+      .order("chunk_index", { ascending: true })
+      .range(from, to)
+      .returns<DocumentChunkRow[]>();
+
+    if (error) {
+      if (error.code === "PGRST103") {
+        const { count: exactCount, error: countError } = await supabase
+          .from("document_chunks")
+          .select("id", { count: "exact", head: true })
+          .eq("document_id", input.documentId)
+          .eq("document_version_id", input.versionId)
+          .eq("user_id", auth.userId);
+
+        if (countError) {
+          logger.error(
+            {
+              documentId: input.documentId,
+              versionId: input.versionId,
+              userId: auth.userId,
+              dbError: countError.message,
+            },
+            "Failed to count document chunks",
+          );
+          throw new AppError(
+            500,
+            "DOCUMENT_CHUNKS_LIST_FAILED",
+            "Failed to list document chunks",
+          );
+        }
+
+        return { chunks: [], total: exactCount ?? 0 };
+      }
+
+      logger.error(
+        {
+          documentId: input.documentId,
+          versionId: input.versionId,
+          userId: auth.userId,
+          dbError: error.message,
+        },
+        "Failed to list document chunks",
+      );
+      throw new AppError(
+        500,
+        "DOCUMENT_CHUNKS_LIST_FAILED",
+        "Failed to list document chunks",
+      );
+    }
+
+    const chunks = (data ?? []).map(mapChunkRow);
+    return {
+      chunks,
+      total: count ?? chunks.length,
+    };
   }
 }
 

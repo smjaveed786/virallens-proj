@@ -70,6 +70,8 @@ const envSchema = z.object({
     .min(1000)
     .max(10_000_000)
     .default(2_000_000),
+  CHUNK_SIZE_CHARS: z.coerce.number().int().min(100).max(8000).default(1000),
+  CHUNK_OVERLAP_CHARS: z.coerce.number().int().min(0).max(4000).default(150),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -79,6 +81,12 @@ if (!parsed.success) {
     .map((issue) => `${issue.path.join(".") || "env"}: ${issue.message}`)
     .join("; ");
   throw new Error(`Invalid environment configuration: ${formattedIssues}`);
+}
+
+if (parsed.data.CHUNK_OVERLAP_CHARS >= parsed.data.CHUNK_SIZE_CHARS) {
+  throw new Error(
+    "Invalid environment configuration: CHUNK_OVERLAP_CHARS must be less than CHUNK_SIZE_CHARS",
+  );
 }
 
 export const env = {

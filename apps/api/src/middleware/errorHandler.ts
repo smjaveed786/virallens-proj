@@ -46,12 +46,28 @@ export function errorHandler(
   _next: NextFunction,
 ): void {
   if (err instanceof AppError) {
+    const exposeDetails =
+      err.details !== undefined &&
+      (err.statusCode < 500 || env.NODE_ENV !== "production");
+
+    if (err.statusCode >= 500) {
+      logger.error(
+        {
+          code: err.code,
+          statusCode: err.statusCode,
+          method: req.method,
+          path: req.originalUrl,
+        },
+        err.message,
+      );
+    }
+
     res.status(err.statusCode).json({
       success: false,
       error: {
         code: err.code,
         message: err.message,
-        ...(err.details !== undefined ? { details: err.details } : {}),
+        ...(exposeDetails ? { details: err.details } : {}),
       },
     });
     return;

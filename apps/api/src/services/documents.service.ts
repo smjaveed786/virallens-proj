@@ -10,12 +10,17 @@ import type {
   DeleteDocumentResult,
   DocumentDownloadResult,
   DocumentExtractionResult,
+  ListDocumentChunksResult,
   ListDocumentsResult,
   UploadDocumentInput,
   UploadDocumentResult,
 } from "../types/documents.js";
 import { AppError } from "../utils/appError.js";
 import { validatePdfUpload } from "../utils/pdfValidation.js";
+import {
+  defaultTextChunkingService,
+  type TextChunkingService,
+} from "./chunking.service.js";
 import {
   defaultPdfExtractionService,
   type PdfExtractionService,
@@ -42,8 +47,21 @@ export interface DocumentsService {
   extractDocumentText(
     auth: AuthenticatedUser,
     documentId: string,
-    versionId?: string,
+    options?: {
+      versionId?: string;
+      chunkSize?: number;
+      chunkOverlap?: number;
+    },
   ): Promise<DocumentExtractionResult>;
+  listDocumentChunks(
+    auth: AuthenticatedUser,
+    documentId: string,
+    input: {
+      versionId?: string;
+      page: number;
+      limit: number;
+    },
+  ): Promise<ListDocumentChunksResult>;
 }
 
 function assertUserOwnedStoragePath(
@@ -63,14 +81,18 @@ export function createDocumentsService(deps: {
   storageService?: StorageService;
   repository?: DocumentsRepository;
   pdfExtractionService?: PdfExtractionService;
+  textChunkingService?: TextChunkingService;
   signedUrlExpiresSeconds?: number;
 } = {}): DocumentsService {
   const storageService = deps.storageService ?? defaultStorageService;
   const repository = deps.repository ?? defaultDocumentsRepository;
   const pdfExtractionService =
     deps.pdfExtractionService ?? defaultPdfExtractionService;
+  const textChunkingService =
+    deps.textChunkingService ?? defaultTextChunkingService;
   const expiresInSeconds =
     deps.signedUrlExpiresSeconds ?? env.SIGNED_URL_EXPIRES_SECONDS;
+  const inFlightExtractions = new Set<string>();
 
   return {
     async uploadPdfDocument(
@@ -258,15 +280,29 @@ export function createDocumentsService(deps: {
     async extractDocumentText(
       auth: AuthenticatedUser,
       documentId: string,
-      versionId?: string,
+      options: {
+        versionId?: string;
+        chunkSize?: number;
+        chunkOverlap?: number;
+      } = {},
     ): Promise<DocumentExtractionResult> {
+      const chunkSize = options.chunkSize ?? env.CHUNK_SIZE_CHARS;
+      const chunkOverlap = options.chunkOverlap ?? env.CHUNK_OVERLAP_CHARS;
+      if (chunkOverlap >= chunkSize) {
+        throw new AppError(
+          400,
+          "INVALID_CHUNKING_CONFIG",
+          "chunkOverlap must be smaller than chunkSize",
+        );
+      }
+
       const found = await repository.findDocumentWithVersions(auth, documentId);
       if (!found || found.document.userId !== auth.userId) {
         throw new AppError(404, "DOCUMENT_NOT_FOUND", "Document not found");
       }
 
-      const targetVersion = versionId
-        ? found.versions.find((v) => v.id === versionId)
+      const targetVersion = options.versionId
+        ? found.versions.find((v) => v.id === options.versionId)
         : found.document.currentVersionId
           ? found.versions.find((v) => v.id === found.document.currentVersionId)
           : found.versions[0];
@@ -281,81 +317,164 @@ export function createDocumentsService(deps: {
 
       assertUserOwnedStoragePath(auth.userId, targetVersion.storagePath);
 
-      await repository.updateExtractionStatus(auth, {
-        documentId: found.document.id,
-        versionId: targetVersion.id,
-        status: "processing",
-        errorMessage: null,
-      });
+      const lockKey = `${auth.userId}:${targetVersion.id}`;
+      if (inFlightExtractions.has(lockKey)) {
+        throw new AppError(
+          409,
+          "EXTRACTION_IN_PROGRESS",
+          "Extraction is already running for this document version",
+        );
+      }
+
+      inFlightExtractions.add(lockKey);
 
       try {
-        const pdfBuffer = await storageService.downloadObject(
-          targetVersion.storagePath,
-        );
-        const extraction = await pdfExtractionService.extractPages(pdfBuffer);
-
         await repository.updateExtractionStatus(auth, {
           documentId: found.document.id,
           versionId: targetVersion.id,
-          status: "ready",
-          pageCount: extraction.totalPages,
+          status: "processing",
           errorMessage: null,
         });
 
-        logger.info(
-          {
+        try {
+          const pdfBuffer = await storageService.downloadObject(
+            targetVersion.storagePath,
+          );
+          const extraction = await pdfExtractionService.extractPages(pdfBuffer);
+          const chunks = textChunkingService.chunkPages(extraction, {
+            chunkSize,
+            chunkOverlap,
+          });
+
+          const chunkCount = await repository.replaceVersionChunks(auth, {
             documentId: found.document.id,
             versionId: targetVersion.id,
-            userId: auth.userId,
-            totalPages: extraction.totalPages,
-            totalCharacters: extraction.totalCharacters,
-          },
-          "PDF text extraction completed",
-        );
+            chunks,
+          });
 
-        return {
-          documentId: found.document.id,
-          versionId: targetVersion.id,
-          status: "ready",
-          extraction,
-        };
-      } catch (error) {
-        const safeErrorMessage =
-          error instanceof Error
-            ? error.message.slice(0, 500)
-            : "PDF text extraction failed";
-
-        try {
           await repository.updateExtractionStatus(auth, {
             documentId: found.document.id,
             versionId: targetVersion.id,
-            status: "failed",
-            errorMessage: safeErrorMessage,
+            status: "ready",
+            pageCount: extraction.totalPages,
+            errorMessage: null,
           });
-        } catch (statusError) {
-          logger.error(
+
+          logger.info(
             {
-              err: statusError,
               documentId: found.document.id,
               versionId: targetVersion.id,
               userId: auth.userId,
+              totalPages: extraction.totalPages,
+              totalCharacters: extraction.totalCharacters,
+              chunkCount,
             },
-            "Failed to revert processing status to failed after extraction error",
+            "PDF text extraction and chunking completed",
           );
-        }
 
-        logger.warn(
-          {
+          return {
             documentId: found.document.id,
             versionId: targetVersion.id,
-            userId: auth.userId,
-            errorCode: error instanceof AppError ? error.code : "UNKNOWN",
-          },
-          "PDF text extraction failed",
-        );
+            status: "ready",
+            extraction,
+            chunking: {
+              chunkCount,
+              chunkSize,
+              chunkOverlap,
+            },
+          };
+        } catch (error) {
+          const safeErrorMessage =
+            error instanceof AppError
+              ? error.message.slice(0, 500)
+              : "PDF text extraction and chunking failed";
 
-        throw error;
+          try {
+            await repository.updateExtractionStatus(auth, {
+              documentId: found.document.id,
+              versionId: targetVersion.id,
+              status: "failed",
+              errorMessage: safeErrorMessage,
+            });
+          } catch (statusError) {
+            logger.error(
+              {
+                err: statusError,
+                documentId: found.document.id,
+                versionId: targetVersion.id,
+                userId: auth.userId,
+              },
+              "Failed to revert processing status to failed after extraction error",
+            );
+          }
+
+          logger.warn(
+            {
+              documentId: found.document.id,
+              versionId: targetVersion.id,
+              userId: auth.userId,
+              errorCode: error instanceof AppError ? error.code : "UNKNOWN",
+            },
+            "PDF text extraction failed",
+          );
+
+          throw error;
+        }
+      } finally {
+        inFlightExtractions.delete(lockKey);
       }
+    },
+
+    async listDocumentChunks(
+      auth: AuthenticatedUser,
+      documentId: string,
+      input: {
+        versionId?: string;
+        page: number;
+        limit: number;
+      },
+    ): Promise<ListDocumentChunksResult> {
+      const found = await repository.findDocumentWithVersions(auth, documentId);
+      if (!found || found.document.userId !== auth.userId) {
+        throw new AppError(404, "DOCUMENT_NOT_FOUND", "Document not found");
+      }
+
+      const targetVersion = input.versionId
+        ? found.versions.find((v) => v.id === input.versionId)
+        : found.document.currentVersionId
+          ? found.versions.find((v) => v.id === found.document.currentVersionId)
+          : found.versions[0];
+
+      if (!targetVersion || targetVersion.userId !== auth.userId) {
+        throw new AppError(
+          404,
+          "DOCUMENT_VERSION_NOT_FOUND",
+          "Document version not found",
+        );
+      }
+
+      const { chunks, total } = await repository.listVersionChunks(auth, {
+        documentId: found.document.id,
+        versionId: targetVersion.id,
+        page: input.page,
+        limit: input.limit,
+      });
+
+      const totalPages = total === 0 ? 0 : Math.ceil(total / input.limit);
+
+      return {
+        documentId: found.document.id,
+        versionId: targetVersion.id,
+        chunks,
+        pagination: {
+          page: input.page,
+          limit: input.limit,
+          total,
+          totalPages,
+          hasNextPage: input.page < totalPages,
+          hasPreviousPage: input.page > 1 && total > 0,
+        },
+      };
     },
   };
 }
