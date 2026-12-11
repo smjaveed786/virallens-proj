@@ -94,3 +94,17 @@ Full-stack AI Document Intelligence platform built as an npm monorepo with Next.
 - `GET /api/auth/me` — Protected endpoint returning the user identity derived strictly from the verified Supabase Bearer JWT
 - `GET /api/profile` — Protected endpoint fetching the authenticated user's profile under RLS
 - `PATCH /api/profile` — Protected endpoint updating the authenticated user's `fullName` under RLS
+
+## Document Processing & Gemini Embeddings (Phases 3–5)
+
+- Backend embedding generation uses Google's official `@google/genai` SDK with `gemini-embedding-001` (`outputDimensionality: 1536`, `RETRIEVAL_DOCUMENT` for chunks, `RETRIEVAL_QUERY` for search queries, and L2 normalization for 1536-dim truncated vectors) stored in `public.document_chunks.embedding` (`extensions.vector(1536)` with HNSW cosine index).
+- Additional backend environment variables (see `.env.example`):
+  ```env
+  GEMINI_API_KEY=your-gemini-api-key
+  GEMINI_EMBEDDING_MODEL=gemini-embedding-001
+  GEMINI_EMBEDDING_DIMENSIONS=1536
+  GEMINI_EMBEDDING_BATCH_SIZE=50
+  GEMINI_EMBEDDING_TIMEOUT_MS=30000
+  ```
+- `POST /api/documents/:id/embed` — Protected endpoint generating and persisting chunk embeddings for the verified document owner and version (`versionId`, `regenerate`, `batchSize`).
+- `POST /api/search` — Protected pgvector cosine similarity search endpoint (`{ query, topK, documentId?, versionId? }`), embedding queries with `RETRIEVAL_QUERY` and enforcing RLS + active-version isolation via `public.match_document_chunks`.

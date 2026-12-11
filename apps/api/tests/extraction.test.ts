@@ -285,6 +285,12 @@ function createInMemoryHarness() {
     }> {
       return { chunks: [], total: 0 };
     },
+    async listVersionChunksForEmbedding() {
+      return [];
+    },
+    async updateVersionChunkEmbeddings() {
+      return { updatedCount: 0 };
+    },
   };
 
   return {

@@ -4,6 +4,7 @@ import {
   defaultDocumentsService,
   type DocumentsService,
 } from "../services/documents.service.js";
+import { MAX_GEMINI_EMBEDDING_BATCH_SIZE } from "../services/embedding.service.js";
 import { sendSuccess } from "../utils/apiResponse.js";
 import { AppError } from "../utils/appError.js";
 
@@ -53,6 +54,17 @@ const listChunksQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
   versionId: z.string().uuid("Invalid version ID format").optional(),
+});
+
+const embedBodySchema = z.object({
+  versionId: z.string().uuid("Invalid version ID format").optional(),
+  regenerate: z.boolean().default(false),
+  batchSize: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_GEMINI_EMBEDDING_BATCH_SIZE)
+    .optional(),
 });
 
 function formatZodIssues(issues: z.ZodIssue[]) {
@@ -245,6 +257,47 @@ export function createDocumentsController(
           limit: parsedQuery.data.limit,
           ...(parsedQuery.data.versionId !== undefined
             ? { versionId: parsedQuery.data.versionId }
+            : {}),
+        },
+      );
+      sendSuccess(res, result, 200);
+    },
+
+    async embedDocument(req: Request, res: Response): Promise<void> {
+      if (!req.auth) {
+        throw new AppError(401, "UNAUTHORIZED", "Authentication required");
+      }
+
+      const parsedParams = documentIdParamsSchema.safeParse(req.params);
+      if (!parsedParams.success) {
+        throw new AppError(
+          400,
+          "VALIDATION_ERROR",
+          "Invalid document ID",
+          formatZodIssues(parsedParams.error.issues),
+        );
+      }
+
+      const parsedBody = embedBodySchema.safeParse(req.body ?? {});
+      if (!parsedBody.success) {
+        throw new AppError(
+          400,
+          "VALIDATION_ERROR",
+          "Invalid embedding request body",
+          formatZodIssues(parsedBody.error.issues),
+        );
+      }
+
+      const result = await documentsService.embedDocumentChunks(
+        req.auth,
+        parsedParams.data.id,
+        {
+          regenerate: parsedBody.data.regenerate,
+          ...(parsedBody.data.versionId !== undefined
+            ? { versionId: parsedBody.data.versionId }
+            : {}),
+          ...(parsedBody.data.batchSize !== undefined
+            ? { batchSize: parsedBody.data.batchSize }
             : {}),
         },
       );

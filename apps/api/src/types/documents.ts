@@ -141,6 +141,38 @@ export interface ListDocumentChunksResult {
   pagination: PaginationMeta;
 }
 
+export interface DocumentChunkEmbeddingTarget {
+  id: string;
+  documentId: string;
+  documentVersionId: string;
+  chunkIndex: number;
+  content: string;
+  embeddingModel: string | null;
+  embeddedAt: string | null;
+  hasEmbedding: boolean;
+}
+
+export interface ChunkEmbeddingUpdate {
+  chunkId: string;
+  embedding: number[];
+  embeddingModel: string;
+  embeddedAt: string;
+}
+
+export interface DocumentEmbeddingResult {
+  documentId: string;
+  versionId: string;
+  model: string;
+  dimensions: number;
+  totalChunks: number;
+  embeddedChunks: number;
+  skippedChunks: number;
+  failedChunks: number;
+  batchesProcessed: number;
+  regenerated: boolean;
+  status: "completed";
+}
+
 export interface DocumentWithVersions {
   document: DocumentRecord;
   versions: DocumentVersionRecord[];

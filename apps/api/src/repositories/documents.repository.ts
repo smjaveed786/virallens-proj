@@ -5,6 +5,8 @@ import { createSupabaseUserClient } from "../config/supabase.js";
 export type UserScopedDbClient = Pick<SupabaseClient, "from">;
 import type { AuthenticatedUser } from "../types/auth.js";
 import type {
+  ChunkEmbeddingUpdate,
+  DocumentChunkEmbeddingTarget,
   DocumentChunkRecord,
   DocumentListItem,
   DocumentRecord,
@@ -15,6 +17,8 @@ import type {
   TextChunkDraft,
 } from "../types/documents.js";
 import { AppError } from "../utils/appError.js";
+import { formatPgVectorLiteral } from "../utils/vectorFormat.js";
+import { REQUIRED_EMBEDDING_DIMENSIONS } from "../services/embedding.service.js";
 
 export interface CreateDocumentRecordInput {
   id: string;
@@ -85,6 +89,21 @@ export interface DocumentsRepository {
       limit: number;
     },
   ): Promise<{ chunks: DocumentChunkRecord[]; total: number }>;
+  listVersionChunksForEmbedding(
+    auth: AuthenticatedUser,
+    input: {
+      documentId: string;
+      versionId: string;
+    },
+  ): Promise<DocumentChunkEmbeddingTarget[]>;
+  updateVersionChunkEmbeddings(
+    auth: AuthenticatedUser,
+    input: {
+      documentId: string;
+      versionId: string;
+      updates: ChunkEmbeddingUpdate[];
+    },
+  ): Promise<{ updatedCount: number }>;
 }
 
 interface DocumentRow {
@@ -148,6 +167,16 @@ interface DocumentChunkRow {
   token_count: number | null;
   metadata: Record<string, unknown>;
   created_at: string;
+}
+
+interface DocumentChunkEmbeddingRow {
+  id: string;
+  document_id: string;
+  document_version_id: string;
+  chunk_index: number;
+  content: string;
+  embedding_model: string | null;
+  embedded_at: string | null;
 }
 
 function mapChunkRow(row: DocumentChunkRow): DocumentChunkRecord {
@@ -843,6 +872,161 @@ export class SupabaseDocumentsRepository implements DocumentsRepository {
       chunks,
       total: count ?? chunks.length,
     };
+  }
+
+  async listVersionChunksForEmbedding(
+    auth: AuthenticatedUser,
+    input: {
+      documentId: string;
+      versionId: string;
+    },
+  ): Promise<DocumentChunkEmbeddingTarget[]> {
+    const supabase = this.getUserClient(auth.accessToken);
+    const PAGE_SIZE = 1000;
+    const allChunks: DocumentChunkEmbeddingTarget[] = [];
+    let offset = 0;
+
+    while (true) {
+      const { data, error } = await supabase
+        .from("document_chunks")
+        .select(
+          "id, document_id, document_version_id, chunk_index, content, embedding_model, embedded_at",
+        )
+        .eq("document_id", input.documentId)
+        .eq("document_version_id", input.versionId)
+        .eq("user_id", auth.userId)
+        .order("chunk_index", { ascending: true })
+        .range(offset, offset + PAGE_SIZE - 1)
+        .returns<DocumentChunkEmbeddingRow[]>();
+
+      if (error) {
+        logger.error(
+          {
+            documentId: input.documentId,
+            versionId: input.versionId,
+            userId: auth.userId,
+            offset,
+            dbError: error.message,
+          },
+          "Failed to load document chunks for embedding",
+        );
+        throw new AppError(
+          500,
+          "DOCUMENT_CHUNKS_FETCH_FAILED",
+          "Failed to load document chunks for embedding",
+        );
+      }
+
+      const rows = data ?? [];
+      for (const row of rows) {
+        allChunks.push({
+          id: row.id,
+          documentId: row.document_id,
+          documentVersionId: row.document_version_id,
+          chunkIndex: row.chunk_index,
+          content: row.content,
+          embeddingModel: row.embedding_model,
+          embeddedAt: row.embedded_at,
+          hasEmbedding: row.embedding_model !== null && row.embedded_at !== null,
+        });
+      }
+
+      if (rows.length < PAGE_SIZE) {
+        break;
+      }
+      offset += PAGE_SIZE;
+    }
+
+    return allChunks;
+  }
+
+  async updateVersionChunkEmbeddings(
+    auth: AuthenticatedUser,
+    input: {
+      documentId: string;
+      versionId: string;
+      updates: ChunkEmbeddingUpdate[];
+    },
+  ): Promise<{ updatedCount: number }> {
+    if (input.updates.length === 0) {
+      return { updatedCount: 0 };
+    }
+
+    const supabase = this.getUserClient(auth.accessToken);
+    const CONCURRENCY = 10;
+    let updatedCount = 0;
+
+    for (let i = 0; i < input.updates.length; i += CONCURRENCY) {
+      const slice = input.updates.slice(i, i + CONCURRENCY);
+      const results = await Promise.all(
+        slice.map(async (item) => {
+          const vectorLiteral = formatPgVectorLiteral(
+            item.embedding,
+            REQUIRED_EMBEDDING_DIMENSIONS,
+          );
+          const { data, error } = await supabase
+            .from("document_chunks")
+            .update({
+              embedding: vectorLiteral,
+              embedding_model: item.embeddingModel,
+              embedded_at: item.embeddedAt,
+            })
+            .eq("id", item.chunkId)
+            .eq("document_id", input.documentId)
+            .eq("document_version_id", input.versionId)
+            .eq("user_id", auth.userId)
+            .select("id")
+            .maybeSingle<{ id: string }>();
+
+          if (error) {
+            return {
+              ok: false as const,
+              chunkId: item.chunkId,
+              reason: error.message,
+            };
+          }
+          if (!data) {
+            return {
+              ok: false as const,
+              chunkId: item.chunkId,
+              reason: "Chunk not found or ownership check failed",
+            };
+          }
+          return { ok: true as const };
+        }),
+      );
+
+      let firstFailure: { chunkId: string; reason: string } | null = null;
+      for (const result of results) {
+        if (result.ok) {
+          updatedCount += 1;
+        } else if (!firstFailure) {
+          firstFailure = { chunkId: result.chunkId, reason: result.reason };
+        }
+      }
+
+      if (firstFailure) {
+        logger.error(
+          {
+            documentId: input.documentId,
+            versionId: input.versionId,
+            userId: auth.userId,
+            chunkId: firstFailure.chunkId,
+            updatedCount,
+            dbError: firstFailure.reason,
+          },
+          "Failed to persist chunk embeddings",
+        );
+        throw new AppError(
+          500,
+          "EMBEDDING_PERSIST_FAILED",
+          "Failed to persist chunk embeddings",
+          { persistedInBatch: updatedCount },
+        );
+      }
+    }
+
+    return { updatedCount };
   }
 }
 

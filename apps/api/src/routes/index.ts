@@ -5,16 +5,19 @@ import {
 } from "../middleware/authenticate.js";
 import type { DocumentsService } from "../services/documents.service.js";
 import type { ProfileService } from "../services/profile.service.js";
+import type { SearchService } from "../services/search.service.js";
 import type { TokenVerifier } from "../types/auth.js";
 import { createAuthRouter } from "./auth.routes.js";
 import { createDocumentsRouter } from "./documents.routes.js";
 import healthRouter from "./health.routes.js";
 import { createProfileRouter } from "./profile.routes.js";
+import { createSearchRouter } from "./search.routes.js";
 
 export interface ApiRouterOptions {
   tokenVerifier?: TokenVerifier;
   profileService?: ProfileService;
   documentsService?: DocumentsService;
+  searchService?: SearchService;
   uploadMiddleware?: RequestHandler;
   enableRateLimiting?: boolean;
 }
@@ -42,6 +45,14 @@ export function createApiRouter(options: ApiRouterOptions = {}): Router {
         : {}),
       ...(options.enableRateLimiting !== undefined
         ? { enableRateLimiting: options.enableRateLimiting }
+        : {}),
+    }),
+  );
+  apiRouter.use(
+    "/search",
+    createSearchRouter(authMiddleware, {
+      ...(options.searchService
+        ? { searchService: options.searchService }
         : {}),
     }),
   );

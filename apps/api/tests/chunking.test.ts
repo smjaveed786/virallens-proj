@@ -302,6 +302,29 @@ function createChunkHarness() {
         total: all.length,
       };
     },
+    async listVersionChunksForEmbedding(auth, input) {
+      return (chunksByVersion.get(input.versionId) ?? [])
+        .filter(
+          (c) =>
+            c.documentId === input.documentId &&
+            c.documentVersionId === input.versionId &&
+            c.userId === auth.userId,
+        )
+        .sort((a, b) => a.chunkIndex - b.chunkIndex)
+        .map((c) => ({
+          id: c.id,
+          documentId: c.documentId,
+          documentVersionId: c.documentVersionId,
+          chunkIndex: c.chunkIndex,
+          content: c.content,
+          embeddingModel: null,
+          embeddedAt: null,
+          hasEmbedding: false,
+        }));
+    },
+    async updateVersionChunkEmbeddings(_auth, input) {
+      return { updatedCount: input.updates.length };
+    },
   };
 
   return {

@@ -72,6 +72,29 @@ const envSchema = z.object({
     .default(2_000_000),
   CHUNK_SIZE_CHARS: z.coerce.number().int().min(100).max(8000).default(1000),
   CHUNK_OVERLAP_CHARS: z.coerce.number().int().min(0).max(4000).default(150),
+  GEMINI_API_KEY: optionalNonEmptyString,
+  GEMINI_EMBEDDING_MODEL: z
+    .literal("gemini-embedding-001")
+    .default("gemini-embedding-001"),
+  GEMINI_EMBEDDING_DIMENSIONS: z.coerce
+    .number()
+    .int()
+    .refine((value) => value === 1536, {
+      message: "GEMINI_EMBEDDING_DIMENSIONS must be 1536 to match the pgvector column",
+    })
+    .default(1536),
+  GEMINI_EMBEDDING_BATCH_SIZE: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .default(50),
+  GEMINI_EMBEDDING_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(1000)
+    .max(120000)
+    .default(30000),
 });
 
 const parsed = envSchema.safeParse(process.env);

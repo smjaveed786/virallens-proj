@@ -47,6 +47,9 @@ export function createApp(options: CreateAppOptions = {}): Express {
       ...(options.documentsService
         ? { documentsService: options.documentsService }
         : {}),
+      ...(options.searchService
+        ? { searchService: options.searchService }
+        : {}),
       ...(options.uploadMiddleware
         ? { uploadMiddleware: options.uploadMiddleware }
         : {}),
