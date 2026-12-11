@@ -95,6 +95,20 @@ const envSchema = z.object({
     .min(1000)
     .max(120000)
     .default(30000),
+  GEMINI_CHAT_MODEL: z.string().trim().min(1).default("gemini-3.5-flash-lite"),
+  GEMINI_CHAT_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(1000)
+    .max(120000)
+    .default(30000),
+  GEMINI_CHAT_TEMPERATURE: z.coerce.number().min(0).max(2).default(0.1),
+  GEMINI_CHAT_MAX_OUTPUT_TOKENS: z.coerce
+    .number()
+    .int()
+    .min(64)
+    .max(8192)
+    .default(1024),
 });
 
 const parsed = envSchema.safeParse(process.env);

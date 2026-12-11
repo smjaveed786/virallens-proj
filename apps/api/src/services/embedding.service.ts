@@ -1,7 +1,11 @@
-import { ApiError, GoogleGenAI, type EmbedContentResponse } from "@google/genai";
+import { GoogleGenAI, type EmbedContentResponse } from "@google/genai";
 import { env } from "../config/env.js";
-import { logger } from "../config/logger.js";
 import { AppError } from "../utils/appError.js";
+import {
+  executeWithProviderRetries,
+  mapGeminiProviderError,
+  runWithAbortTimeout,
+} from "../utils/geminiHelpers.js";
 
 export const DEFAULT_EMBEDDING_MODEL = "gemini-embedding-001" as const;
 export const REQUIRED_EMBEDDING_DIMENSIONS = 1536;
@@ -46,13 +50,6 @@ export interface EmbeddingService {
   embedBatch(inputs: string[], options?: EmbedBatchOptions): Promise<number[][]>;
   embedTexts(inputs: string[], options?: EmbedTextsOptions): Promise<number[][]>;
   embedQuery(query: string, options?: EmbedQueryOptions): Promise<number[]>;
-}
-
-class EmbeddingTimeoutError extends Error {
-  constructor() {
-    super("Embedding request timed out");
-    this.name = "EmbeddingTimeoutError";
-  }
 }
 
 function createDefaultProviderClient(): EmbeddingProviderClient {
@@ -197,165 +194,6 @@ function validateAndNormalizeEmbeddingResponse(
   return vectors;
 }
 
-function getProviderErrorStatus(error: unknown): number | undefined {
-  if (error instanceof ApiError) {
-    return error.status;
-  }
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "status" in error &&
-    typeof (error as { status?: unknown }).status === "number"
-  ) {
-    return (error as { status: number }).status;
-  }
-  return undefined;
-}
-
-function isTimeoutError(error: unknown): boolean {
-  if (error instanceof EmbeddingTimeoutError) {
-    return true;
-  }
-  if (error instanceof Error && error.name === "AbortError") {
-    return true;
-  }
-  const status = getProviderErrorStatus(error);
-  return status === 408 || status === 504;
-}
-
-function isRetryableProviderError(error: unknown): boolean {
-  if (error instanceof AppError) {
-    return false;
-  }
-  if (isTimeoutError(error)) {
-    return true;
-  }
-  const status = getProviderErrorStatus(error);
-  if (status !== undefined) {
-    return status === 429 || (status >= 500 && status <= 599);
-  }
-  return error instanceof TypeError || (error instanceof Error && /network|fetch|reset|econn|etimedout/i.test(error.message));
-}
-
-function mapProviderError(
-  error: unknown,
-  context: { model: string; batchSize: number; taskType: EmbeddingTaskType },
-): AppError {
-  if (error instanceof AppError) {
-    return error;
-  }
-
-  const providerStatus = getProviderErrorStatus(error);
-
-  if (providerStatus === 429) {
-    logger.warn(
-      {
-        model: context.model,
-        taskType: context.taskType,
-        batchSize: context.batchSize,
-        providerStatus,
-      },
-      "Gemini embeddings rate limit exceeded",
-    );
-    return new AppError(
-      429,
-      "EMBEDDING_RATE_LIMITED",
-      "Embedding provider rate limit exceeded. Please try again later.",
-    );
-  }
-
-  if (isTimeoutError(error)) {
-    logger.warn(
-      {
-        model: context.model,
-        taskType: context.taskType,
-        batchSize: context.batchSize,
-        ...(providerStatus !== undefined ? { providerStatus } : {}),
-      },
-      "Gemini embeddings request timed out",
-    );
-    return new AppError(
-      504,
-      "EMBEDDING_TIMEOUT",
-      "Embedding generation request timed out",
-    );
-  }
-
-  if (providerStatus === 401 || providerStatus === 403) {
-    logger.error(
-      {
-        model: context.model,
-        taskType: context.taskType,
-        batchSize: context.batchSize,
-        providerStatus,
-      },
-      "Gemini embeddings authentication failed",
-    );
-    return new AppError(
-      502,
-      "EMBEDDING_PROVIDER_AUTH_FAILED",
-      "Embedding provider authentication failed",
-    );
-  }
-
-  if (providerStatus === 400 || providerStatus === 422) {
-    logger.warn(
-      {
-        model: context.model,
-        taskType: context.taskType,
-        batchSize: context.batchSize,
-        providerStatus,
-      },
-      "Gemini embeddings rejected request batch",
-    );
-    return new AppError(
-      502,
-      "EMBEDDING_PROVIDER_REJECTED",
-      "Embedding provider rejected the input batch",
-    );
-  }
-
-  logger.error(
-    {
-      model: context.model,
-      taskType: context.taskType,
-      batchSize: context.batchSize,
-      ...(providerStatus !== undefined ? { providerStatus } : {}),
-    },
-    "Gemini embeddings request failed",
-  );
-
-  return new AppError(
-    502,
-    "EMBEDDING_PROVIDER_ERROR",
-    "Failed to generate embeddings from provider",
-  );
-}
-
-async function runWithTimeout<T>(
-  timeoutMs: number,
-  fn: (signal: AbortSignal) => Promise<T>,
-): Promise<T> {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-
-  const timeoutPromise = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => {
-      const timeoutErr = new EmbeddingTimeoutError();
-      controller.abort(timeoutErr);
-      reject(timeoutErr);
-    }, timeoutMs);
-  });
-
-  try {
-    return await Promise.race([fn(controller.signal), timeoutPromise]);
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-  }
-}
-
 export function createEmbeddingService(deps: {
   client?: EmbeddingProviderClient;
   model?: string;
@@ -405,44 +243,49 @@ export function createEmbeddingService(deps: {
       const model = options.model ?? defaultModel;
       const taskType = options.taskType ?? EMBEDDING_TASK_TYPES.DOCUMENT;
 
-      let lastError: unknown;
-      for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-        try {
-          const response = await runWithTimeout(timeoutMs, (abortSignal) =>
-            client.embedContents({
-              model,
-              contents: inputs,
-              taskType,
-              outputDimensionality,
-              abortSignal,
-            }),
-          );
-          return validateAndNormalizeEmbeddingResponse(
-            response,
-            inputs.length,
-            outputDimensionality,
-          );
-        } catch (error) {
-          lastError = error;
-          if (attempt < maxRetries && isRetryableProviderError(error)) {
-            const backoffMs = baseRetryDelayMs * 2 ** attempt;
-            const jitterMs = Math.floor(randomFn() * baseRetryDelayMs * 0.5);
-            await sleepFn(backoffMs + jitterMs);
-            continue;
-          }
-          throw mapProviderError(error, {
-            model,
-            batchSize: inputs.length,
-            taskType,
-          });
-        }
+      try {
+        const response = await executeWithProviderRetries(
+          () =>
+            runWithAbortTimeout(
+              timeoutMs,
+              (abortSignal) =>
+                client.embedContents({
+                  model,
+                  contents: inputs,
+                  taskType,
+                  outputDimensionality,
+                  abortSignal,
+                }),
+              "Embedding request timed out",
+            ),
+          { maxRetries, baseRetryDelayMs, randomFn, sleepFn },
+        );
+        return validateAndNormalizeEmbeddingResponse(
+          response,
+          inputs.length,
+          outputDimensionality,
+        );
+      } catch (error) {
+        throw mapGeminiProviderError(error, {
+          operation: "Gemini embeddings",
+          logContext: { model, taskType, batchSize: inputs.length },
+          codes: {
+            rateLimited: "EMBEDDING_RATE_LIMITED",
+            timeout: "EMBEDDING_TIMEOUT",
+            authFailed: "EMBEDDING_PROVIDER_AUTH_FAILED",
+            rejected: "EMBEDDING_PROVIDER_REJECTED",
+            providerError: "EMBEDDING_PROVIDER_ERROR",
+          },
+          messages: {
+            rateLimited:
+              "Embedding provider rate limit exceeded. Please try again later.",
+            timeout: "Embedding generation request timed out",
+            authFailed: "Embedding provider authentication failed",
+            rejected: "Embedding provider rejected the input batch",
+            providerError: "Failed to generate embeddings from provider",
+          },
+        });
       }
-
-      throw mapProviderError(lastError, {
-        model,
-        batchSize: inputs.length,
-        taskType,
-      });
     },
 
     async embedTexts(

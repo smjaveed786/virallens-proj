@@ -3,11 +3,17 @@ import {
   createAuthMiddleware,
   verifySupabaseToken,
 } from "../middleware/authenticate.js";
+import type { ConversationsRepository } from "../repositories/conversations.repository.js";
+import type { ChatService } from "../services/chat.service.js";
 import type { DocumentsService } from "../services/documents.service.js";
 import type { ProfileService } from "../services/profile.service.js";
 import type { SearchService } from "../services/search.service.js";
 import type { TokenVerifier } from "../types/auth.js";
 import { createAuthRouter } from "./auth.routes.js";
+import {
+  createChatRouter,
+  createConversationsRouter,
+} from "./chat.routes.js";
 import { createDocumentsRouter } from "./documents.routes.js";
 import healthRouter from "./health.routes.js";
 import { createProfileRouter } from "./profile.routes.js";
@@ -18,8 +24,14 @@ export interface ApiRouterOptions {
   profileService?: ProfileService;
   documentsService?: DocumentsService;
   searchService?: SearchService;
+  chatService?: ChatService;
+  conversationsRepository?: ConversationsRepository;
   uploadMiddleware?: RequestHandler;
   enableRateLimiting?: boolean;
+  chatRateLimitOptions?: {
+    windowMs?: number;
+    limit?: number;
+  };
 }
 
 export function createApiRouter(options: ApiRouterOptions = {}): Router {
@@ -53,6 +65,30 @@ export function createApiRouter(options: ApiRouterOptions = {}): Router {
     createSearchRouter(authMiddleware, {
       ...(options.searchService
         ? { searchService: options.searchService }
+        : {}),
+    }),
+  );
+  apiRouter.use(
+    "/chat",
+    createChatRouter(authMiddleware, {
+      ...(options.chatService ? { chatService: options.chatService } : {}),
+      ...(options.conversationsRepository
+        ? { conversationsRepository: options.conversationsRepository }
+        : {}),
+      ...(options.enableRateLimiting !== undefined
+        ? { enableRateLimiting: options.enableRateLimiting }
+        : {}),
+      ...(options.chatRateLimitOptions
+        ? { chatRateLimitOptions: options.chatRateLimitOptions }
+        : {}),
+    }),
+  );
+  apiRouter.use(
+    "/conversations",
+    createConversationsRouter(authMiddleware, {
+      ...(options.chatService ? { chatService: options.chatService } : {}),
+      ...(options.conversationsRepository
+        ? { conversationsRepository: options.conversationsRepository }
         : {}),
     }),
   );

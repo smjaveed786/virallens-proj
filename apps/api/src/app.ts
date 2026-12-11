@@ -50,11 +50,18 @@ export function createApp(options: CreateAppOptions = {}): Express {
       ...(options.searchService
         ? { searchService: options.searchService }
         : {}),
+      ...(options.chatService ? { chatService: options.chatService } : {}),
+      ...(options.conversationsRepository
+        ? { conversationsRepository: options.conversationsRepository }
+        : {}),
       ...(options.uploadMiddleware
         ? { uploadMiddleware: options.uploadMiddleware }
         : {}),
       ...(options.enableRateLimiting !== undefined
         ? { enableRateLimiting: options.enableRateLimiting }
+        : {}),
+      ...(options.chatRateLimitOptions
+        ? { chatRateLimitOptions: options.chatRateLimitOptions }
         : {}),
     }),
   );
