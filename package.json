@@ -1,0 +1,30 @@
+{
+  "name": "virallens",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ViralLens — Full-stack AI document intelligence monorepo",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n web,api -c cyan,green \"npm run dev --workspace=@virallens/web\" \"npm run dev --workspace=@virallens/api\"",
+    "dev:web": "npm run dev --workspace=@virallens/web",
+    "dev:api": "npm run dev --workspace=@virallens/api",
+    "build": "npm run build --workspaces --if-present",
+    "start": "concurrently -n web,api -c cyan,green \"npm run start --workspace=@virallens/web\" \"npm run start --workspace=@virallens/api\"",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present"
+  },
+  "keywords": [
+    "virallens",
+    "ai",
+    "document-intelligence",
+    "monorepo"
+  ],
+  "license": "ISC",
+  "devDependencies": {
+    "concurrently": "^10.1.0"
+  }
+}
