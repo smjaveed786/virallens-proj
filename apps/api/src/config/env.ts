@@ -29,12 +29,36 @@ const optionalUrl = z.preprocess(
   z.string().url().optional(),
 );
 
+const trustProxySchema = z.preprocess((value) => {
+  if (value === undefined || value === null) {
+    return false;
+  }
+  if (typeof value === "boolean" || typeof value === "number") {
+    return value;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim().toLowerCase();
+    if (trimmed === "" || trimmed === "false") {
+      return false;
+    }
+    if (trimmed === "true") {
+      return true;
+    }
+    if (/^\d+$/.test(trimmed)) {
+      const hops = Number.parseInt(trimmed, 10);
+      return hops === 0 ? false : hops;
+    }
+  }
+  return value;
+}, z.union([z.boolean(), z.number().int().min(1).max(10)]));
+
 const envSchema = z.object({
   NODE_ENV: z
     .enum(["development", "test", "production"])
     .default("development"),
   PORT: z.coerce.number().int().min(1).max(65535).default(5000),
   CORS_ORIGIN: z.string().min(1).default("http://localhost:3000"),
+  TRUST_PROXY: trustProxySchema,
   LOG_LEVEL: z
     .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
     .default("info"),
@@ -111,29 +135,95 @@ const envSchema = z.object({
     .default(1024),
 });
 
-const parsed = envSchema.safeParse(process.env);
-
-if (!parsed.success) {
-  const formattedIssues = parsed.error.issues
-    .map((issue) => `${issue.path.join(".") || "env"}: ${issue.message}`)
-    .join("; ");
-  throw new Error(`Invalid environment configuration: ${formattedIssues}`);
+export function parseCorsOrigins(rawCorsOrigin: string): string[] {
+  return rawCorsOrigin
+    .split(",")
+    .map((origin) => origin.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
 }
 
-if (parsed.data.CHUNK_OVERLAP_CHARS >= parsed.data.CHUNK_SIZE_CHARS) {
-  throw new Error(
-    "Invalid environment configuration: CHUNK_OVERLAP_CHARS must be less than CHUNK_SIZE_CHARS",
-  );
+function isValidHttpOrigin(origin: string): boolean {
+  try {
+    const parsedUrl = new URL(origin);
+    return (
+      (parsedUrl.protocol === "http:" || parsedUrl.protocol === "https:") &&
+      parsedUrl.origin === origin
+    );
+  } catch {
+    return false;
+  }
 }
 
-export const env = {
-  ...parsed.data,
-  supabasePublishableKey:
-    parsed.data.SUPABASE_PUBLISHABLE_KEY ?? parsed.data.SUPABASE_ANON_KEY,
-  supabaseSecretKey:
-    parsed.data.SUPABASE_SECRET_KEY ?? parsed.data.SUPABASE_SERVICE_ROLE_KEY,
-};
+export function validateEnvConfig(rawEnv: NodeJS.ProcessEnv = process.env) {
+  const parsed = envSchema.safeParse(rawEnv);
 
-export const corsOrigins = env.CORS_ORIGIN.split(",")
-  .map((origin) => origin.trim())
-  .filter(Boolean);
+  if (!parsed.success) {
+    const formattedIssues = parsed.error.issues
+      .map((issue) => `${issue.path.join(".") || "env"}: ${issue.message}`)
+      .join("; ");
+    throw new Error(`Invalid environment configuration: ${formattedIssues}`);
+  }
+
+  if (parsed.data.CHUNK_OVERLAP_CHARS >= parsed.data.CHUNK_SIZE_CHARS) {
+    throw new Error(
+      "Invalid environment configuration: CHUNK_OVERLAP_CHARS must be less than CHUNK_SIZE_CHARS",
+    );
+  }
+
+  const supabasePublishableKey =
+    parsed.data.SUPABASE_PUBLISHABLE_KEY ?? parsed.data.SUPABASE_ANON_KEY;
+  const supabaseSecretKey =
+    parsed.data.SUPABASE_SECRET_KEY ?? parsed.data.SUPABASE_SERVICE_ROLE_KEY;
+  const origins = parseCorsOrigins(parsed.data.CORS_ORIGIN);
+
+  if (parsed.data.NODE_ENV === "production") {
+    const missingProductionVars: string[] = [];
+    if (!parsed.data.SUPABASE_URL) {
+      missingProductionVars.push("SUPABASE_URL");
+    }
+    if (!supabasePublishableKey) {
+      missingProductionVars.push("SUPABASE_PUBLISHABLE_KEY");
+    }
+    if (!supabaseSecretKey) {
+      missingProductionVars.push("SUPABASE_SECRET_KEY");
+    }
+    if (!parsed.data.GEMINI_API_KEY) {
+      missingProductionVars.push("GEMINI_API_KEY");
+    }
+    if (!rawEnv.CORS_ORIGIN?.trim() || origins.length === 0) {
+      missingProductionVars.push("CORS_ORIGIN");
+    }
+
+    if (missingProductionVars.length > 0) {
+      throw new Error(
+        `Missing required production environment variables: ${missingProductionVars.join(", ")}`,
+      );
+    }
+
+    if (origins.includes("*")) {
+      throw new Error(
+        "Invalid production environment configuration: CORS_ORIGIN cannot use wildcard '*' when credentials are enabled",
+      );
+    }
+
+    if (!origins.every(isValidHttpOrigin)) {
+      throw new Error(
+        "Invalid production environment configuration: each CORS_ORIGIN entry must be an explicit http(s) origin (e.g., https://app.example.com)",
+      );
+    }
+  }
+
+  return {
+    env: {
+      ...parsed.data,
+      supabasePublishableKey,
+      supabaseSecretKey,
+    },
+    corsOrigins: origins,
+  };
+}
+
+const validated = validateEnvConfig(process.env);
+
+export const env = validated.env;
+export const corsOrigins = validated.corsOrigins;

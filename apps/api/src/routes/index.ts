@@ -1,4 +1,5 @@
 import { Router, type RequestHandler } from "express";
+import type { RateLimitConfigOverrides } from "../middleware/rateLimit.js";
 import {
   createAuthMiddleware,
   verifySupabaseToken,
@@ -28,10 +29,11 @@ export interface ApiRouterOptions {
   conversationsRepository?: ConversationsRepository;
   uploadMiddleware?: RequestHandler;
   enableRateLimiting?: boolean;
-  chatRateLimitOptions?: {
-    windowMs?: number;
-    limit?: number;
-  };
+  uploadRateLimitOptions?: RateLimitConfigOverrides;
+  extractRateLimitOptions?: RateLimitConfigOverrides;
+  embedRateLimitOptions?: RateLimitConfigOverrides;
+  searchRateLimitOptions?: RateLimitConfigOverrides;
+  chatRateLimitOptions?: RateLimitConfigOverrides;
 }
 
 export function createApiRouter(options: ApiRouterOptions = {}): Router {
@@ -58,6 +60,15 @@ export function createApiRouter(options: ApiRouterOptions = {}): Router {
       ...(options.enableRateLimiting !== undefined
         ? { enableRateLimiting: options.enableRateLimiting }
         : {}),
+      ...(options.uploadRateLimitOptions
+        ? { uploadRateLimitOptions: options.uploadRateLimitOptions }
+        : {}),
+      ...(options.extractRateLimitOptions
+        ? { extractRateLimitOptions: options.extractRateLimitOptions }
+        : {}),
+      ...(options.embedRateLimitOptions
+        ? { embedRateLimitOptions: options.embedRateLimitOptions }
+        : {}),
     }),
   );
   apiRouter.use(
@@ -65,6 +76,12 @@ export function createApiRouter(options: ApiRouterOptions = {}): Router {
     createSearchRouter(authMiddleware, {
       ...(options.searchService
         ? { searchService: options.searchService }
+        : {}),
+      ...(options.enableRateLimiting !== undefined
+        ? { enableRateLimiting: options.enableRateLimiting }
+        : {}),
+      ...(options.searchRateLimitOptions
+        ? { searchRateLimitOptions: options.searchRateLimitOptions }
         : {}),
     }),
   );

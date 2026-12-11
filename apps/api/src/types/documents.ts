@@ -191,3 +191,15 @@ export interface UploadDocumentResult {
   document: DocumentRecord;
   version: DocumentVersionRecord;
 }
+
+export type PublicDocumentDto = Omit<DocumentRecord, "userId" | "storagePath">;
+
+export type PublicDocumentVersionDto = Omit<
+  DocumentVersionRecord,
+  "userId" | "storagePath" | "fileHash" | "errorMessage"
+>;
+
+export interface UploadDocumentResponseDto {
+  document: PublicDocumentDto;
+  version: PublicDocumentVersionDto;
+}

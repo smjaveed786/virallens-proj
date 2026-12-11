@@ -7,6 +7,15 @@ import {
 import { MAX_GEMINI_EMBEDDING_BATCH_SIZE } from "../services/embedding.service.js";
 import { sendSuccess } from "../utils/apiResponse.js";
 import { AppError } from "../utils/appError.js";
+import {
+  toDeleteDocumentResponseDto,
+  toDocumentDownloadResponseDto,
+  toDocumentEmbeddingResponseDto,
+  toDocumentExtractionResponseDto,
+  toListDocumentChunksResponseDto,
+  toListDocumentsResponseDto,
+  toUploadDocumentResponseDto,
+} from "../utils/documentDto.js";
 
 const optionalTitleSchema = z.preprocess(
   (value) =>
@@ -112,7 +121,7 @@ export function createDocumentsController(
         buffer: req.file.buffer,
       });
 
-      sendSuccess(res, result, 201);
+      sendSuccess(res, toUploadDocumentResponseDto(result), 201);
     },
 
     async listDocuments(req: Request, res: Response): Promise<void> {
@@ -134,7 +143,7 @@ export function createDocumentsController(
         req.auth,
         parsedQuery.data,
       );
-      sendSuccess(res, result, 200);
+      sendSuccess(res, toListDocumentsResponseDto(result), 200);
     },
 
     async downloadDocument(req: Request, res: Response): Promise<void> {
@@ -156,7 +165,7 @@ export function createDocumentsController(
         req.auth,
         parsedParams.data.id,
       );
-      sendSuccess(res, result, 200);
+      sendSuccess(res, toDocumentDownloadResponseDto(result), 200);
     },
 
     async deleteDocument(req: Request, res: Response): Promise<void> {
@@ -178,7 +187,7 @@ export function createDocumentsController(
         req.auth,
         parsedParams.data.id,
       );
-      sendSuccess(res, result, 200);
+      sendSuccess(res, toDeleteDocumentResponseDto(result), 200);
     },
 
     async extractDocumentText(req: Request, res: Response): Promise<void> {
@@ -221,7 +230,7 @@ export function createDocumentsController(
             : {}),
         },
       );
-      sendSuccess(res, result, 200);
+      sendSuccess(res, toDocumentExtractionResponseDto(result), 200);
     },
 
     async listDocumentChunks(req: Request, res: Response): Promise<void> {
@@ -260,7 +269,7 @@ export function createDocumentsController(
             : {}),
         },
       );
-      sendSuccess(res, result, 200);
+      sendSuccess(res, toListDocumentChunksResponseDto(result), 200);
     },
 
     async embedDocument(req: Request, res: Response): Promise<void> {
@@ -301,7 +310,7 @@ export function createDocumentsController(
             : {}),
         },
       );
-      sendSuccess(res, result, 200);
+      sendSuccess(res, toDocumentEmbeddingResponseDto(result), 200);
     },
   };
 }

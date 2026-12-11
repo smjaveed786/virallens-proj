@@ -28,5 +28,16 @@ export function getSupabasePublicEnv(): SupabasePublicEnv {
 }
 
 export function getApiBaseUrl(): string {
-  return process.env.NEXT_PUBLIC_API_URL?.trim() || "http://localhost:5000";
+  const configured = process.env.NEXT_PUBLIC_API_URL?.trim();
+  if (configured) {
+    return configured.replace(/\/+$/, "");
+  }
+
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "Missing NEXT_PUBLIC_API_URL environment variable for production API requests.",
+    );
+  }
+
+  return "http://localhost:5000";
 }

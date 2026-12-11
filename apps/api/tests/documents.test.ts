@@ -22,6 +22,7 @@ import type {
   DocumentRecord,
   DocumentVersionRecord,
   ListDocumentsResult,
+  UploadDocumentResponseDto,
 } from "../src/types/documents.js";
 import { AppError } from "../src/utils/appError.js";
 import { validatePdfUpload } from "../src/utils/pdfValidation.js";
@@ -349,7 +350,7 @@ async function uploadPdfViaHttp(
 
   const body = (await response.json()) as {
     success: boolean;
-    data: { document: DocumentRecord; version: DocumentVersionRecord };
+    data: UploadDocumentResponseDto;
   };
 
   return { response, body };
@@ -640,19 +641,27 @@ describe("POST /api/documents secure PDF upload", () => {
     assert.equal(res1.status, 201);
 
     const expectedPath1 = `${ALICE_ID}/${body1.data.document.id}/${body1.data.version.id}.pdf`;
+    const storedDoc1 = repo.documents.get(body1.data.document.id);
+    const storedVer1 = repo.versions.get(body1.data.version.id);
 
     assert.equal(body1.success, true);
-    assert.equal(body1.data.document.userId, ALICE_ID);
+    assert.equal(storedDoc1?.userId, ALICE_ID);
+    assert.equal(storedDoc1?.storagePath, expectedPath1);
+    assert.equal(storedVer1?.fileHash, expectedHash);
     assert.equal(body1.data.document.title, "Q4 Report");
     assert.equal(body1.data.document.fileName, "quarterly_.pdf");
     assert.equal(body1.data.document.mimeType, "application/pdf");
     assert.equal(body1.data.document.fileSizeBytes, VALID_PDF_BUFFER.byteLength);
-    assert.equal(body1.data.document.storagePath, expectedPath1);
     assert.equal(body1.data.document.currentVersionId, body1.data.version.id);
     assert.equal(body1.data.version.versionNumber, 1);
-    assert.equal(body1.data.version.fileHash, expectedHash);
     assert.equal(storage.objects.has(expectedPath1), true);
+    assert.equal("userId" in body1.data.document, false);
+    assert.equal("storagePath" in body1.data.document, false);
     assert.equal("publicUrl" in body1.data.document, false);
+    assert.equal("userId" in body1.data.version, false);
+    assert.equal("storagePath" in body1.data.version, false);
+    assert.equal("fileHash" in body1.data.version, false);
+    assert.equal("errorMessage" in body1.data.version, false);
 
     const { response: res2, body: body2 } = await uploadPdfViaHttp(
       server.baseUrl,
@@ -660,12 +669,12 @@ describe("POST /api/documents secure PDF upload", () => {
       "../../quarterly?.pdf",
     );
     assert.equal(res2.status, 201);
+    const storedDoc2 = repo.documents.get(body2.data.document.id);
 
     assert.notEqual(body2.data.document.id, body1.data.document.id);
-    assert.notEqual(
-      body2.data.document.storagePath,
-      body1.data.document.storagePath,
-    );
+    assert.notEqual(storedDoc2?.storagePath, storedDoc1?.storagePath);
+    assert.equal("storagePath" in body2.data.document, false);
+    assert.equal("userId" in body2.data.document, false);
     assert.equal(body2.data.document.title, "quarterly_");
     assert.equal(storage.objects.size, 2);
     assert.equal(repo.documents.size, 2);
@@ -737,26 +746,34 @@ describe("POST /api/documents secure PDF upload", () => {
       },
     );
     const aliceBody = (await aliceRes.json()) as {
-      data: { document: DocumentRecord; version: DocumentVersionRecord };
+      data: UploadDocumentResponseDto;
     };
 
     assert.equal(aliceRes.status, 201);
-    assert.equal(aliceBody.data.document.userId, ALICE_ID);
-    assert.equal(aliceBody.data.version.userId, ALICE_ID);
-    assert.ok(aliceBody.data.document.storagePath.startsWith(`${ALICE_ID}/`));
+    const aliceDoc = repo.documents.get(aliceBody.data.document.id);
+    const aliceVer = repo.versions.get(aliceBody.data.version.id);
+    assert.equal(aliceDoc?.userId, ALICE_ID);
+    assert.equal(aliceVer?.userId, ALICE_ID);
+    assert.ok(aliceDoc?.storagePath.startsWith(`${ALICE_ID}/`));
+    assert.equal("userId" in aliceBody.data.document, false);
+    assert.equal("storagePath" in aliceBody.data.document, false);
+    assert.equal("userId" in aliceBody.data.version, false);
+    assert.equal("storagePath" in aliceBody.data.version, false);
+    assert.equal("fileHash" in aliceBody.data.version, false);
+    assert.equal("errorMessage" in aliceBody.data.version, false);
 
     const { body: bobBody } = await uploadPdfViaHttp(
       server.baseUrl,
       "token-bob",
       "shared-name.pdf",
     );
+    const bobDoc = repo.documents.get(bobBody.data.document.id);
 
-    assert.equal(bobBody.data.document.userId, BOB_ID);
-    assert.ok(bobBody.data.document.storagePath.startsWith(`${BOB_ID}/`));
-    assert.notEqual(
-      aliceBody.data.document.storagePath,
-      bobBody.data.document.storagePath,
-    );
+    assert.equal(bobDoc?.userId, BOB_ID);
+    assert.ok(bobDoc?.storagePath.startsWith(`${BOB_ID}/`));
+    assert.notEqual(aliceDoc?.storagePath, bobDoc?.storagePath);
+    assert.equal("userId" in bobBody.data.document, false);
+    assert.equal("storagePath" in bobBody.data.document, false);
   });
 });
 
@@ -931,8 +948,10 @@ describe("GET /api/documents, GET /api/documents/:id/download, DELETE /api/docum
     assert.equal(storage.signedUrlCalls.length, 1);
     assert.equal(
       storage.signedUrlCalls[0]?.storagePath,
-      uploaded.data.document.storagePath,
+      repo.documents.get(aliceDocId)?.storagePath,
     );
+    assert.equal("storagePath" in dlBody.data, false);
+    assert.equal("userId" in dlBody.data, false);
   });
 
   it("prevents cross-user deletion and deletes multi-version documents cleanly", async () => {

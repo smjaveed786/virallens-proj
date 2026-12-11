@@ -10,12 +10,14 @@ import { createApiRouter, type ApiRouterOptions } from "./routes/index.js";
 
 export interface CreateAppOptions extends ApiRouterOptions {
   enableRequestLogging?: boolean;
+  trustProxy?: boolean | number;
 }
 
 export function createApp(options: CreateAppOptions = {}): Express {
   const app = express();
 
   app.disable("x-powered-by");
+  app.set("trust proxy", options.trustProxy ?? env.TRUST_PROXY);
   app.use(helmet());
   app.use(
     cors({
@@ -59,6 +61,18 @@ export function createApp(options: CreateAppOptions = {}): Express {
         : {}),
       ...(options.enableRateLimiting !== undefined
         ? { enableRateLimiting: options.enableRateLimiting }
+        : {}),
+      ...(options.uploadRateLimitOptions
+        ? { uploadRateLimitOptions: options.uploadRateLimitOptions }
+        : {}),
+      ...(options.extractRateLimitOptions
+        ? { extractRateLimitOptions: options.extractRateLimitOptions }
+        : {}),
+      ...(options.embedRateLimitOptions
+        ? { embedRateLimitOptions: options.embedRateLimitOptions }
+        : {}),
+      ...(options.searchRateLimitOptions
+        ? { searchRateLimitOptions: options.searchRateLimitOptions }
         : {}),
       ...(options.chatRateLimitOptions
         ? { chatRateLimitOptions: options.chatRateLimitOptions }

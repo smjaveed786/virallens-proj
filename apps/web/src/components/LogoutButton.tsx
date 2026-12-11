@@ -12,7 +12,10 @@ export function LogoutButton() {
     setIsLoading(true);
     try {
       const supabase = createSupabaseBrowserClient();
-      await supabase.auth.signOut();
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        await supabase.auth.signOut({ scope: "local" });
+      }
       router.push("/login");
       router.refresh();
     } finally {

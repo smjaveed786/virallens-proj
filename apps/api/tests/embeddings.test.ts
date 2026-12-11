@@ -1041,6 +1041,8 @@ describe("POST /api/documents/:id/embed integration tests (Gemini)", () => {
     assert.equal(failBody.error.code, "EMBEDDING_RATE_LIMITED");
     assert.equal(failBody.error.details?.embeddedChunks, 2);
     assert.equal(failBody.error.details?.failedChunks, 2);
+    assert.equal(harness.documents.get(docId)?.status, "failed");
+    assert.equal(harness.versions.get(verId)?.status, "failed");
 
     shouldRateLimitSecondBatch = false;
     const retryRes = await fetch(
@@ -1058,6 +1060,8 @@ describe("POST /api/documents/:id/embed integration tests (Gemini)", () => {
     assert.equal(retryBody.data.skippedChunks, 2);
     assert.equal(retryBody.data.embeddedChunks, 2);
     assert.deepEqual(seenInputs[2], ["C", "D"]);
+    assert.equal(harness.documents.get(docId)?.status, "ready");
+    assert.equal(harness.versions.get(verId)?.status, "ready");
   });
 
   it("isolates versions, defaults to active version, and blocks unauthorized, cross-user, and invalid version requests", async () => {
@@ -1230,6 +1234,8 @@ describe("POST /api/documents/:id/embed integration tests (Gemini)", () => {
     );
     assert.equal(badDimRes.status, 502);
     assert.equal(harness.chunksByVersion.get(verId)![0]?.embedding, null);
+    assert.equal(harness.documents.get(docId)?.status, "failed");
+    assert.equal(harness.versions.get(verId)?.status, "failed");
 
     const failingRepo: DocumentsRepository = {
       ...harness.repository,
@@ -1268,6 +1274,91 @@ describe("POST /api/documents/:id/embed integration tests (Gemini)", () => {
     );
     assert.equal(dbFailRes.status, 500);
     assert.equal(harness.chunksByVersion.get(verId)![0]?.embedding, null);
+    assert.equal(harness.documents.get(docId)?.status, "failed");
+    assert.equal(harness.versions.get(verId)?.status, "failed");
+  });
+
+  it("marks document ready only after extract AND embed complete, and reverts ready to failed if regeneration fails", async () => {
+    const harness = createEmbeddingHarness();
+    const docId = "27272727-2727-4272-8272-272727272727";
+    const verId = "28282828-2828-4282-8282-282828282828";
+    await seedDocWithChunks(harness, {
+      documentId: docId,
+      versionId: verId,
+      chunkContents: ["First extracted chunk", "Second extracted chunk"],
+      status: "processing",
+    });
+
+    let failEmbed = false;
+    const server = await startTestServer({
+      tokenVerifier: multiUserVerifier,
+      documentsService: createDocumentsService({
+        storageService: harness.storageService,
+        repository: harness.repository,
+        embeddingService: createEmbeddingService({
+          maxRetries: 0,
+          client: {
+            async embedContents(params) {
+              if (failEmbed) {
+                throw new ApiError({
+                  message: "Upstream unavailable",
+                  status: 503,
+                });
+              }
+              return createFakeGeminiResponse(params.contents);
+            },
+          },
+        }),
+      }),
+    });
+    servers.push(server);
+
+    // Before embedding completes, extracted document must not be marked ready
+    assert.equal(harness.documents.get(docId)?.status, "processing");
+    assert.equal(harness.versions.get(verId)?.status, "processing");
+
+    // First embedding attempt fails -> transitions to failed (never ready)
+    failEmbed = true;
+    const failedRes = await fetch(
+      `${server.baseUrl}/api/documents/${docId}/embed`,
+      {
+        method: "POST",
+        headers: { Authorization: "Bearer token-alice" },
+      },
+    );
+    assert.equal(failedRes.status, 502);
+    assert.equal(harness.documents.get(docId)?.status, "failed");
+    assert.equal(harness.versions.get(verId)?.status, "failed");
+
+    // Retry succeeds -> transitions to ready
+    failEmbed = false;
+    const okRes = await fetch(
+      `${server.baseUrl}/api/documents/${docId}/embed`,
+      {
+        method: "POST",
+        headers: { Authorization: "Bearer token-alice" },
+      },
+    );
+    assert.equal(okRes.status, 200);
+    assert.equal(harness.documents.get(docId)?.status, "ready");
+    assert.equal(harness.versions.get(verId)?.status, "ready");
+
+    // Failed regenerate on an already-ready document transitions away from ready to failed
+    failEmbed = true;
+    const regenFailRes = await fetch(
+      `${server.baseUrl}/api/documents/${docId}/embed`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer token-alice",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ regenerate: true }),
+      },
+    );
+    assert.equal(regenFailRes.status, 502);
+    assert.equal(harness.documents.get(docId)?.status, "failed");
+    assert.equal(harness.versions.get(verId)?.status, "failed");
   });
 
   it("rejects simultaneous embedding requests for the same document version with 409", async () => {

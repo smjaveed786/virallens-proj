@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { getOptionalSupabasePublicEnv } from "@/lib/supabase/env";
+import { sanitizeNextPath } from "@/lib/workspaceNav";
 
 interface AuthFormProps {
   mode: "login" | "signup";
@@ -25,7 +26,7 @@ function mapAuthErrorMessage(rawMessage: string): string {
     return "Invalid email or password. Please check your credentials and try again.";
   }
   if (lower.includes("email not confirmed")) {
-    return "Please confirm your email address using the link sent to your inbox before signing in.";
+    return "Email confirmation is required by the Supabase project for this account. Disable 'Confirm email' in Supabase Dashboard -> Authentication -> Providers -> Email to allow immediate login.";
   }
   if (lower.includes("user already registered")) {
     return "An account with this email already exists. Try signing in instead.";
@@ -34,13 +35,6 @@ function mapAuthErrorMessage(rawMessage: string): string {
     return "Password does not meet the minimum security length requirement.";
   }
   return rawMessage;
-}
-
-function sanitizeNextPath(nextPath: string | null): string {
-  if (!nextPath || !nextPath.startsWith("/") || nextPath.startsWith("//")) {
-    return "/dashboard";
-  }
-  return nextPath;
 }
 
 export function AuthForm({ mode }: AuthFormProps) {
@@ -63,7 +57,6 @@ export function AuthForm({ mode }: AuthFormProps) {
     }
     return null;
   });
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const isConfigured = getOptionalSupabasePublicEnv() !== null;
@@ -99,7 +92,6 @@ export function AuthForm({ mode }: AuthFormProps) {
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setFormError(null);
-    setSuccessMessage(null);
 
     if (!validate()) {
       return;
@@ -107,7 +99,7 @@ export function AuthForm({ mode }: AuthFormProps) {
 
     if (!isConfigured) {
       setFormError(
-        "Supabase is not configured. Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY to your environment.",
+        "Supabase is not configured. Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY to apps/web/.env.local.",
       );
       return;
     }
@@ -119,12 +111,10 @@ export function AuthForm({ mode }: AuthFormProps) {
       const trimmedEmail = email.trim().toLowerCase();
 
       if (isSignup) {
-        const emailRedirectTo = `${window.location.origin}/auth/callback?next=/dashboard`;
         const { data, error } = await supabase.auth.signUp({
           email: trimmedEmail,
           password,
           options: {
-            emailRedirectTo,
             data: {
               full_name: fullName.trim(),
             },
@@ -142,8 +132,30 @@ export function AuthForm({ mode }: AuthFormProps) {
           return;
         }
 
-        setSuccessMessage(
-          "Account created! Check your email for a confirmation link before signing in.",
+        const { data: signInData, error: signInError } =
+          await supabase.auth.signInWithPassword({
+            email: trimmedEmail,
+            password,
+          });
+
+        if (!signInError && signInData.session) {
+          router.push("/dashboard");
+          router.refresh();
+          return;
+        }
+
+        const signInLower = signInError?.message.toLowerCase() ?? "";
+        const confirmationEnabled =
+          signInLower.includes("email not confirmed") ||
+          !data.user?.email_confirmed_at;
+
+        setFormError(
+          confirmationEnabled
+            ? "Account created, but Supabase Email Confirmation is currently enabled on this project. Disable 'Confirm email' under Supabase Dashboard -> Authentication -> Providers -> Email to allow immediate access after signup."
+            : mapAuthErrorMessage(
+                signInError?.message ??
+                  "Account created, but Supabase did not return an active session. Please try signing in.",
+              ),
         );
         return;
       }
@@ -196,7 +208,7 @@ export function AuthForm({ mode }: AuthFormProps) {
           Supabase public keys are missing. Configure{" "}
           <code className="font-mono">NEXT_PUBLIC_SUPABASE_URL</code> and{" "}
           <code className="font-mono">NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY</code>{" "}
-          in <code className="font-mono">.env</code> to enable authentication.
+          in <code className="font-mono">apps/web/.env.local</code> to enable authentication.
         </div>
       ) : null}
 
@@ -206,15 +218,6 @@ export function AuthForm({ mode }: AuthFormProps) {
           className="mt-5 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-200"
         >
           {formError}
-        </div>
-      ) : null}
-
-      {successMessage ? (
-        <div
-          role="status"
-          className="mt-5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-200"
-        >
-          {successMessage}
         </div>
       ) : null}
 

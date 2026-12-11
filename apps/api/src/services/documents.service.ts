@@ -424,7 +424,7 @@ export function createDocumentsService(deps: {
           await repository.updateExtractionStatus(auth, {
             documentId: document.id,
             versionId: targetVersion.id,
-            status: "ready",
+            status: "processing",
             pageCount: extraction.totalPages,
             errorMessage: null,
           });
@@ -444,7 +444,7 @@ export function createDocumentsService(deps: {
           return {
             documentId: document.id,
             versionId: targetVersion.id,
-            status: "ready",
+            status: "processing",
             extraction,
             chunking: {
               chunkCount,
@@ -566,7 +566,7 @@ export function createDocumentsService(deps: {
         );
 
       const lockKey = `${auth.userId}:${targetVersion.id}`;
-      if (inFlightExtractions.has(lockKey) || targetVersion.status === "processing") {
+      if (inFlightExtractions.has(lockKey)) {
         throw new AppError(
           409,
           "EXTRACTION_IN_PROGRESS",
@@ -583,102 +583,146 @@ export function createDocumentsService(deps: {
 
       inFlightEmbeddings.add(lockKey);
 
+      const markEmbeddingFailed = async (error: unknown): Promise<void> => {
+        const safeErrorMessage =
+          error instanceof AppError
+            ? error.message.slice(0, 500)
+            : "Failed to generate and persist document embeddings";
+        try {
+          await repository.updateExtractionStatus(auth, {
+            documentId: document.id,
+            versionId: targetVersion.id,
+            status: "failed",
+            errorMessage: safeErrorMessage,
+          });
+        } catch (statusError) {
+          logger.error(
+            {
+              err: statusError,
+              documentId: document.id,
+              versionId: targetVersion.id,
+              userId: auth.userId,
+            },
+            "Failed to update document status to failed after embedding error",
+          );
+        }
+      };
+
       try {
         const model = embeddingService.model;
         const dimensions = embeddingService.dimensions;
         const regenerate = options.regenerate ?? false;
 
-        const allChunks = await repository.listVersionChunksForEmbedding(auth, {
-          documentId: document.id,
-          versionId: targetVersion.id,
-        });
-
-        const totalChunks = allChunks.length;
-        if (totalChunks === 0) {
-          return {
+        try {
+          const allChunks = await repository.listVersionChunksForEmbedding(auth, {
             documentId: document.id,
             versionId: targetVersion.id,
-            model,
-            dimensions,
-            totalChunks: 0,
-            embeddedChunks: 0,
-            skippedChunks: 0,
-            failedChunks: 0,
-            batchesProcessed: 0,
-            regenerated: regenerate,
-            status: "completed",
-          };
-        }
+          });
 
-        const chunksToEmbed = regenerate
-          ? allChunks
-          : allChunks.filter(
-              (chunk) => !(chunk.hasEmbedding && chunk.embeddingModel === model),
-            );
-        const skippedChunks = totalChunks - chunksToEmbed.length;
-
-        if (chunksToEmbed.length === 0) {
-          return {
-            documentId: document.id,
-            versionId: targetVersion.id,
-            model,
-            dimensions,
-            totalChunks,
-            embeddedChunks: 0,
-            skippedChunks,
-            failedChunks: 0,
-            batchesProcessed: 0,
-            regenerated: regenerate,
-            status: "completed",
-          };
-        }
-
-        let embeddedChunks = 0;
-        let batchesProcessed = 0;
-
-        for (let i = 0; i < chunksToEmbed.length; i += batchSize) {
-          const batch = chunksToEmbed.slice(i, i + batchSize);
-          const texts = batch.map((chunk) => chunk.content);
-
-          let vectors: number[][];
-          try {
-            vectors = await embeddingService.embedBatch(texts, {
-              model,
-              taskType: EMBEDDING_TASK_TYPES.DOCUMENT,
-            });
-          } catch (error) {
-            const failedChunks = chunksToEmbed.length - embeddedChunks;
-            logger.warn(
-              {
+          const totalChunks = allChunks.length;
+          if (totalChunks === 0) {
+            if (
+              document.status !== "ready" ||
+              targetVersion.status !== "ready"
+            ) {
+              await repository.updateExtractionStatus(auth, {
                 documentId: document.id,
                 versionId: targetVersion.id,
-                userId: auth.userId,
-                model,
-                embeddedChunks,
-                skippedChunks,
-                failedChunks,
-                errorCode: error instanceof AppError ? error.code : "UNKNOWN",
-              },
-              "Chunk embedding generation batch failed",
-            );
-            throw enrichEmbeddingError(error, {
+                status: "ready",
+                errorMessage: null,
+              });
+            }
+            return {
               documentId: document.id,
               versionId: targetVersion.id,
               model,
+              dimensions,
+              totalChunks: 0,
+              embeddedChunks: 0,
+              skippedChunks: 0,
+              failedChunks: 0,
+              batchesProcessed: 0,
+              regenerated: regenerate,
+              status: "completed",
+            };
+          }
+
+          const chunksToEmbed = regenerate
+            ? allChunks
+            : allChunks.filter(
+                (chunk) =>
+                  !(chunk.hasEmbedding && chunk.embeddingModel === model),
+              );
+          const skippedChunks = totalChunks - chunksToEmbed.length;
+
+          if (chunksToEmbed.length === 0) {
+            if (
+              document.status !== "ready" ||
+              targetVersion.status !== "ready"
+            ) {
+              await repository.updateExtractionStatus(auth, {
+                documentId: document.id,
+                versionId: targetVersion.id,
+                status: "ready",
+                errorMessage: null,
+              });
+            }
+            return {
+              documentId: document.id,
+              versionId: targetVersion.id,
+              model,
+              dimensions,
               totalChunks,
-              embeddedChunks,
+              embeddedChunks: 0,
               skippedChunks,
-              failedChunks,
+              failedChunks: 0,
+              batchesProcessed: 0,
+              regenerated: regenerate,
+              status: "completed",
+            };
+          }
+
+          if (
+            document.status !== "processing" ||
+            targetVersion.status !== "processing"
+          ) {
+            await repository.updateExtractionStatus(auth, {
+              documentId: document.id,
+              versionId: targetVersion.id,
+              status: "processing",
+              errorMessage: null,
             });
           }
 
-          if (vectors.length !== batch.length) {
-            const failedChunks = chunksToEmbed.length - embeddedChunks;
-            throw new AppError(
-              502,
-              "INVALID_EMBEDDING_RESPONSE",
-              "Embedding vector count does not match chunk batch size",
-              {
+          let embeddedChunks = 0;
+          let batchesProcessed = 0;
+
+          for (let i = 0; i < chunksToEmbed.length; i += batchSize) {
+            const batch = chunksToEmbed.slice(i, i + batchSize);
+            const texts = batch.map((chunk) => chunk.content);
+
+            let vectors: number[][];
+            try {
+              vectors = await embeddingService.embedBatch(texts, {
+                model,
+                taskType: EMBEDDING_TASK_TYPES.DOCUMENT,
+              });
+            } catch (error) {
+              const failedChunks = chunksToEmbed.length - embeddedChunks;
+              logger.warn(
+                {
+                  documentId: document.id,
+                  versionId: targetVersion.id,
+                  userId: auth.userId,
+                  model,
+                  embeddedChunks,
+                  skippedChunks,
+                  failedChunks,
+                  errorCode: error instanceof AppError ? error.code : "UNKNOWN",
+                },
+                "Chunk embedding generation batch failed",
+              );
+              throw enrichEmbeddingError(error, {
                 documentId: document.id,
                 versionId: targetVersion.id,
                 model,
@@ -686,90 +730,118 @@ export function createDocumentsService(deps: {
                 embeddedChunks,
                 skippedChunks,
                 failedChunks,
-              },
-            );
-          }
+              });
+            }
 
-          const embeddedAt = new Date().toISOString();
-          const updates: ChunkEmbeddingUpdate[] = batch.map((chunk, idx) => {
-            const vector = vectors[idx];
-            if (!vector) {
+            if (vectors.length !== batch.length) {
+              const failedChunks = chunksToEmbed.length - embeddedChunks;
               throw new AppError(
                 502,
                 "INVALID_EMBEDDING_RESPONSE",
-                "Missing vector for chunk in batch",
+                "Embedding vector count does not match chunk batch size",
+                {
+                  documentId: document.id,
+                  versionId: targetVersion.id,
+                  model,
+                  totalChunks,
+                  embeddedChunks,
+                  skippedChunks,
+                  failedChunks,
+                },
               );
             }
-            return {
-              chunkId: chunk.id,
-              embedding: vector,
-              embeddingModel: model,
-              embeddedAt,
-            };
-          });
 
-          try {
-            const { updatedCount } =
-              await repository.updateVersionChunkEmbeddings(auth, {
+            const embeddedAt = new Date().toISOString();
+            const updates: ChunkEmbeddingUpdate[] = batch.map((chunk, idx) => {
+              const vector = vectors[idx];
+              if (!vector) {
+                throw new AppError(
+                  502,
+                  "INVALID_EMBEDDING_RESPONSE",
+                  "Missing vector for chunk in batch",
+                );
+              }
+              return {
+                chunkId: chunk.id,
+                embedding: vector,
+                embeddingModel: model,
+                embeddedAt,
+              };
+            });
+
+            try {
+              const { updatedCount } =
+                await repository.updateVersionChunkEmbeddings(auth, {
+                  documentId: document.id,
+                  versionId: targetVersion.id,
+                  updates,
+                });
+              embeddedChunks += updatedCount;
+              batchesProcessed += 1;
+            } catch (error) {
+              const persistedInBatch =
+                error instanceof AppError &&
+                typeof error.details === "object" &&
+                error.details !== null &&
+                "persistedInBatch" in error.details &&
+                typeof (error.details as { persistedInBatch?: unknown })
+                  .persistedInBatch === "number"
+                  ? (error.details as { persistedInBatch: number })
+                      .persistedInBatch
+                  : 0;
+              const totalEmbeddedSoFar = embeddedChunks + persistedInBatch;
+              const failedChunks = chunksToEmbed.length - totalEmbeddedSoFar;
+              throw enrichEmbeddingError(error, {
                 documentId: document.id,
                 versionId: targetVersion.id,
-                updates,
+                model,
+                totalChunks,
+                embeddedChunks: totalEmbeddedSoFar,
+                skippedChunks,
+                failedChunks,
               });
-            embeddedChunks += updatedCount;
-            batchesProcessed += 1;
-          } catch (error) {
-            const persistedInBatch =
-              error instanceof AppError &&
-              typeof error.details === "object" &&
-              error.details !== null &&
-              "persistedInBatch" in error.details &&
-              typeof (error.details as { persistedInBatch?: unknown })
-                .persistedInBatch === "number"
-                ? (error.details as { persistedInBatch: number })
-                    .persistedInBatch
-                : 0;
-            const totalEmbeddedSoFar = embeddedChunks + persistedInBatch;
-            const failedChunks = chunksToEmbed.length - totalEmbeddedSoFar;
-            throw enrichEmbeddingError(error, {
-              documentId: document.id,
-              versionId: targetVersion.id,
-              model,
-              totalChunks,
-              embeddedChunks: totalEmbeddedSoFar,
-              skippedChunks,
-              failedChunks,
-            });
+            }
           }
-        }
 
-        logger.info(
-          {
+          await repository.updateExtractionStatus(auth, {
             documentId: document.id,
             versionId: targetVersion.id,
-            userId: auth.userId,
+            status: "ready",
+            errorMessage: null,
+          });
+
+          logger.info(
+            {
+              documentId: document.id,
+              versionId: targetVersion.id,
+              userId: auth.userId,
+              model,
+              totalChunks,
+              embeddedChunks,
+              skippedChunks,
+              batchesProcessed,
+              regenerated: regenerate,
+            },
+            "Document chunk embeddings generated and persisted",
+          );
+
+          return {
+            documentId: document.id,
+            versionId: targetVersion.id,
             model,
+            dimensions,
             totalChunks,
             embeddedChunks,
             skippedChunks,
+            failedChunks: 0,
             batchesProcessed,
             regenerated: regenerate,
-          },
-          "Document chunk embeddings generated and persisted",
-        );
-
-        return {
-          documentId: document.id,
-          versionId: targetVersion.id,
-          model,
-          dimensions,
-          totalChunks,
-          embeddedChunks,
-          skippedChunks,
-          failedChunks: 0,
-          batchesProcessed,
-          regenerated: regenerate,
-          status: "completed",
-        };
+            status: "completed",
+          };
+        } catch (error) {
+          await markEmbeddingFailed(error);
+          throw error;
+        }
       } finally {
         inFlightEmbeddings.delete(lockKey);
       }

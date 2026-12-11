@@ -1,6 +1,9 @@
 import { Router, type RequestHandler } from "express";
 import { createChatController } from "../controllers/chat.controller.js";
-import { createChatRateLimiter } from "../middleware/rateLimit.js";
+import {
+  createChatRateLimiter,
+  type RateLimitConfigOverrides,
+} from "../middleware/rateLimit.js";
 import type { ConversationsRepository } from "../repositories/conversations.repository.js";
 import type { ChatService } from "../services/chat.service.js";
 
@@ -8,10 +11,7 @@ export interface ChatRouterOptions {
   chatService?: ChatService;
   conversationsRepository?: ConversationsRepository;
   enableRateLimiting?: boolean;
-  chatRateLimitOptions?: {
-    windowMs?: number;
-    limit?: number;
-  };
+  chatRateLimitOptions?: RateLimitConfigOverrides;
 }
 
 /**

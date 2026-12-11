@@ -1,13 +1,7 @@
 import type { EmailOtpType } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-
-function sanitizeRedirectPath(nextPath: string | null): string {
-  if (!nextPath || !nextPath.startsWith("/") || nextPath.startsWith("//")) {
-    return "/dashboard";
-  }
-  return nextPath;
-}
+import { sanitizeNextPath } from "@/lib/workspaceNav";
 
 const VALID_OTP_TYPES = new Set<EmailOtpType>([
   "signup",
@@ -23,7 +17,7 @@ export async function GET(request: NextRequest) {
   const code = searchParams.get("code");
   const tokenHash = searchParams.get("token_hash");
   const typeParam = searchParams.get("type");
-  const nextPath = sanitizeRedirectPath(searchParams.get("next"));
+  const nextPath = sanitizeNextPath(searchParams.get("next"));
 
   try {
     const supabase = await createSupabaseServerClient();

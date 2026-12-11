@@ -1,36 +1,59 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# ViralLens Web Frontend (`@virallens/web`)
 
-## Getting Started
+Next.js 16 App Router frontend for ViralLens, built with React 19, TypeScript, Tailwind CSS v4, shadcn/ui primitives, and `@supabase/ssr`.
 
-First, run the development server:
+## Routes
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+- `/` — Public landing page
+- `/signup` & `/login` — Supabase Auth forms
+- `/auth/callback` — Server-side auth code/OTP exchange handler
+- `/dashboard` — Protected Document Workspace (PDF upload, extraction, Gemini embedding trigger, signed download, delete)
+- `/dashboard/search` — Protected Vector Search Workspace (pgvector semantic chunk retrieval, page numbers, similarity scores)
+- `/dashboard/chat` — Protected RAG Chat Workspace (conversation history, workspace/document scope, `[Source N]` citation inspection)
+
+## Environment Variables (`apps/web/.env.local`)
+
+Copy the `NEXT_PUBLIC_*` section from the root [`.env.example`](../../.env.example):
+
+```env
+NEXT_PUBLIC_API_URL=http://localhost:5000
+NEXT_PUBLIC_SUPABASE_URL=https://your-project-ref.supabase.co
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=your-supabase-publishable-or-anon-key
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+> Never put `SUPABASE_SECRET_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, or `GEMINI_API_KEY` in `apps/web/.env.local` or any `NEXT_PUBLIC_*` variable.
+> When `NODE_ENV=production`, `NEXT_PUBLIC_API_URL` is required for API requests (it does not silently fall back to `localhost`).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Development & Verification
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Run from the **repository root**:
 
-## Learn More
+```bash
+# Start both web (localhost:3000) and api (localhost:5000)
+npm run dev
 
-To learn more about Next.js, take a look at the following resources:
+# Start web only
+npm run dev:web
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+# TypeScript check, ESLint, and production build
+npm run typecheck --workspace=@virallens/web
+npm run lint --workspace=@virallens/web
+npm run build --workspace=@virallens/web
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Run frontend unit tests (not included in root `npm test`):
 
-## Deploy on Vercel
+- **Windows PowerShell (from repo root):**
+  ```powershell
+  apps\api\node_modules\.bin\tsx.cmd --tsconfig apps/web/tsconfig.json --test apps/web/tests/*.test.ts
+  ```
+- **macOS / Linux (from repo root):**
+  ```bash
+  ./apps/api/node_modules/.bin/tsx --tsconfig apps/web/tsconfig.json --test apps/web/tests/*.test.ts
+  ```
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Deployment Notes
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- Configure **Site URL** and `<FRONTEND_ORIGIN>/auth/callback` in Supabase Auth Redirect URLs.
+- Behind a reverse proxy, preserve the public `Host` header so `/auth/callback` redirects to the deployed public origin.
+- Start the production build from the root or `apps/web`: `npm run start --workspace=@virallens/web`.

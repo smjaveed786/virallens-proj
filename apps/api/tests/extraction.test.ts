@@ -484,7 +484,7 @@ describe("POST /api/documents/:id/extract integration & status lifecycle", () =>
     return { docId, verId, storagePath };
   }
 
-  it("extracts multi-page PDF via private Storage, updates status to ready, and sets pageCount", async () => {
+  it("extracts multi-page PDF via private Storage, keeps status processing until embedded, and sets pageCount", async () => {
     const harness = createInMemoryHarness();
     const { docId, verId } = await seedDocument(
       harness,
@@ -516,7 +516,7 @@ describe("POST /api/documents/:id/extract integration & status lifecycle", () =>
     assert.equal(body.success, true);
     assert.equal(body.data.documentId, docId);
     assert.equal(body.data.versionId, verId);
-    assert.equal(body.data.status, "ready");
+    assert.equal(body.data.status, "processing");
     assert.equal(body.data.extraction.totalPages, 2);
     assert.equal(body.data.extraction.pages[0]?.pageNumber, 1);
     assert.equal(body.data.extraction.pages[0]?.text, "First page content");
@@ -525,12 +525,12 @@ describe("POST /api/documents/:id/extract integration & status lifecycle", () =>
     assert.equal("storagePath" in body.data, false);
     assert.equal("signedUrl" in body.data, false);
 
-    assert.equal(harness.documents.get(docId)?.status, "ready");
-    assert.equal(harness.versions.get(verId)?.status, "ready");
+    assert.equal(harness.documents.get(docId)?.status, "processing");
+    assert.equal(harness.versions.get(verId)?.status, "processing");
     assert.equal(harness.versions.get(verId)?.pageCount, 2);
     assert.deepEqual(
       harness.statusHistory.map((h) => h.status),
-      ["processing", "ready"],
+      ["processing", "processing"],
     );
   });
 
